@@ -1,0 +1,12 @@
+.venv/
+.git/
+.pytest_cache/
+.ruff_cache/
+__pycache__/
+*.pyc
+data/
+docs/
+artifacts/
+tests/
+.env
+spec.md
