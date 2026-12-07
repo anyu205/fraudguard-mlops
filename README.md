@@ -67,13 +67,16 @@ flowchart LR
 │   └── monitoring/             # Prometheus config and Grafana dashboard JSON
 ├── pipelines/                  # Prefect orchestration flows (training & drift monitoring)
 ├── scripts/
-│   └── prepare_data.py         # Chronological data splitting and controlled drift injection
+│   ├── prepare_data.py         # Chronological data splitting and controlled drift injection
+│   └── smoke_test_100.py       # End-to-end 100-request smoke test against /predict
 ├── src/
 │   ├── data_validation/        # Pandera data schemas
 │   ├── features/               # Shared feature engineering logic (train & serve)
 │   ├── models/                 # LightGBM training, evaluation gate, and ONNX export
 │   └── serving/                # FastAPI app, Pydantic schemas, PostgreSQL logging
 ├── tests/                      # Unit and integration tests (pytest)
+├── Dockerfile.serve            # Multi-stage serving image (uv + python:3.11-slim, non-root)
+├── docker-compose.yml          # Local multi-service stack (PostgreSQL + FastAPI)
 ├── Makefile                    # Standardized developer & ops commands
 ├── pyproject.toml              # Project metadata and dependencies
 └── uv.lock                     # Locked dependency graph for reproducibility
@@ -108,10 +111,18 @@ This chronologically splits the 284,807 transactions into three Parquet datasets
 | `transactions_v2.parquet` | 113,923 | 0.15% | 9.03% | 86.55 | 21.23 | Data version `v2.0` retraining (next 40%) |
 | `transactions_drift_v3.parquet` | 56,962 | 0.13% | 60.00% | 197.27 | 47.50 | Simulated production stream with drift (last 20%) |
 
-### 3. Run Code Quality Checks & Tests
+### 3. Run Training, Code Quality Checks & Tests
 ```bash
-make lint   # uv run ruff check .
-make test   # uv run pytest
+uv run python -m src.models.train  # Train LightGBM baseline & validate PR-AUC gate
+make lint                          # uv run ruff check .
+make test                          # uv run pytest (26 tests)
+```
+
+### 4. Run Inference API & PostgreSQL with Docker Compose
+```bash
+docker compose up --build -d
+curl http://localhost:8000/health
+uv run python scripts/smoke_test_100.py
 ```
 
 ---
@@ -122,7 +133,7 @@ make test   # uv run pytest
 
 | Metric | Baseline | Optimized | Target | Status |
 | :--- | :--- | :--- | :--- | :--- |
-| Model Quality (PR-AUC) | _TBD (Week 1)_ | _TBD (Week 4)_ | > 0.80 | Pending |
+| Model Quality (PR-AUC) | **0.8163** *(ROC-AUC: 0.9464, F1: 0.8193)* | _TBD (Week 4)_ | > 0.80 | Baseline Passed |
 | Serving Docker Image Size | _TBD (Week 2)_ | _TBD (Week 2)_ | < 400 MB | Pending |
 | Inference p95 Latency (500 VUs) | _TBD (Week 6)_ | _TBD (Week 6)_ | < 30 ms | Pending |
 | K8s HPA Autoscaling | 2 Pods | _TBD (Week 6)_ | Auto-scale to 4 Pods at CPU > 70% | Pending |
@@ -132,8 +143,8 @@ make test   # uv run pytest
 ## Implementation Roadmap
 
 - [x] **Stage 0 — Setup & Foundations:** Project scaffolding, `uv` (Python 3.11), `Makefile`, chronological Parquet data pipeline with reproducible drift injection.
-- [ ] **Week 1 — Validation & Baseline Model:** Pandera schemas, shared feature engineering, LightGBM baseline (`PR-AUC > 0.80`), `pytest` suite.
-- [ ] **Week 2 — Inference API & Docker:** FastAPI + Pydantic (`/predict`, `/health`), PostgreSQL prediction logging via SQLAlchemy, multi-stage `Dockerfile.serve` (`< 400 MB`).
+- [x] **Week 1 — Validation & Baseline Model:** Pandera schemas, shared stateless feature engineering, LightGBM baseline (`PR-AUC = 0.8163 > 0.80`), 17 `pytest` unit tests.
+- [x] **Week 2 — Inference API & Docker:** FastAPI + Pydantic (`/predict`, `/health`), PostgreSQL prediction logging via SQLAlchemy, multi-stage `Dockerfile.serve`, `docker-compose.yml`, 100-request smoke test, and 9 API tests (`26` total).
 - [ ] **Week 3 — Experiment Tracking & Registry:** MinIO + MLflow Tracking Server, Model Registry (`Staging` → `Production`), dynamic model loading in FastAPI.
 - [ ] **Week 4 — Data Versioning & Evaluation Gate:** DVC remote on MinIO (`v1.0` / `v2.0`), automated Model Evaluation Gate comparing PR-AUC and latency.
 - [ ] **Week 5 — Orchestration & CI/CD:** End-to-end Prefect training flow, GitHub Actions workflow (`Ruff`, `pytest`, Docker build & push to GHCR).
