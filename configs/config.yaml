@@ -26,3 +26,9 @@ model:
 evaluation:
   min_pr_auc: 0.80
   threshold: 0.5
+
+mlflow:
+  enabled: true
+  tracking_uri: "http://localhost:5000"
+  experiment_name: "fraudguard-baseline"
+  registered_model_name: "fraudguard-lgbm"

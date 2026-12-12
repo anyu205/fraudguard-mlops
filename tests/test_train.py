@@ -5,6 +5,7 @@ import numpy as np
 import pandas as pd
 import pytest
 import yaml
+from mlflow import MlflowClient
 
 from src.models.train import (
     compute_scale_pos_weight,
@@ -131,3 +132,84 @@ def test_run_training_end_to_end_and_gate(tmp_path: Path) -> None:
     cfg_path.write_text(yaml.safe_dump(cfg), encoding="utf-8")
     with pytest.raises(ValueError, match="PR_AUC is lower"):
         run_training(cfg_path)
+
+
+def test_run_training_logs_to_mlflow_when_enabled(
+    tmp_path: Path, mlflow_tmp_uri: str
+) -> None:
+    """run_training logs overridden params, registers @staging and logs failed gates."""
+    n_rows = 80
+    df = make_inference_df(n_rows=n_rows)
+    labels = np.zeros(n_rows, dtype=int)
+    fraud_idx = [5, 15, 25, 35, 45, 55, 62, 68, 74, 78]
+    labels[fraud_idx] = 1
+    df.loc[fraud_idx, "V1"] = 6.0
+    df.loc[df.index.difference(fraud_idx), "V1"] = -1.0
+    df["Class"] = labels
+    parquet_path = tmp_path / "synthetic.parquet"
+    df.to_parquet(parquet_path, index=False)
+
+    cfg_path = tmp_path / "config.yaml"
+    cfg = {
+        "data": {
+            "input_path": str(parquet_path),
+            "output_path": str(tmp_path / "artifacts" / "model.joblib"),
+            "train_ratio": 0.7,
+        },
+        "model": {
+            "type": "lightgbm",
+            "max_scale_pos_weight": 2.0,
+            "log_every": 5,
+            "params": {
+                "random_state": 42,
+                "n_estimators": 10,
+                "learning_rate": 0.1,
+                "max_depth": 3,
+                "num_leaves": 7,
+                "min_child_samples": 2,
+                "verbose": -1,
+            },
+        },
+        "evaluation": {"min_pr_auc": 0.8, "threshold": 0.5},
+        "mlflow": {
+            "enabled": True,
+            "tracking_uri": mlflow_tmp_uri,
+            "experiment_name": "test-experiment",
+            "registered_model_name": "test-model",
+            "artifact_location": (tmp_path / "mlartifacts").as_uri(),
+        },
+    }
+    cfg_path.write_text(yaml.safe_dump(cfg), encoding="utf-8")
+
+    metrics = run_training(
+        cfg_path, param_overrides={"n_estimators": 5}, run_name="test-override"
+    )
+
+    client = MlflowClient(tracking_uri=mlflow_tmp_uri)
+    experiment = client.get_experiment_by_name("test-experiment")
+    assert experiment is not None
+    runs = client.search_runs([experiment.experiment_id])
+    assert len(runs) == 1
+    run = runs[0]
+    assert run.data.params["n_estimators"] == "5"
+    assert run.data.tags["mlflow.runName"] == "test-override"
+    assert run.data.tags["gate_passed"] == "true"
+    assert run.data.metrics["pr_auc"] == pytest.approx(metrics["pr_auc"])
+    staging = client.get_model_version_by_alias("test-model", "staging")
+    assert staging.run_id == run.info.run_id
+
+    # A failed gate must still be logged (before the error), but never registered.
+    cfg["evaluation"]["min_pr_auc"] = 1.01
+    cfg_path.write_text(yaml.safe_dump(cfg), encoding="utf-8")
+    with pytest.raises(ValueError, match="PR_AUC is lower"):
+        run_training(cfg_path, run_name="test-gate-fail")
+
+    failed = client.search_runs(
+        [experiment.experiment_id], filter_string="tags.gate_passed = 'false'"
+    )
+    assert len(failed) == 1
+    assert failed[0].data.tags["mlflow.runName"] == "test-gate-fail"
+    assert len(client.search_model_versions("name = 'test-model'")) == 1
+    assert client.get_model_version_by_alias("test-model", "staging").version == (
+        staging.version
+    )
