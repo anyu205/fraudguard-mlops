@@ -13,6 +13,86 @@ services:
       timeout: 5s
       retries: 5
 
+  # One-shot job: create the "mlflow" database if missing, then exit 0.
+  postgres-init:
+    image: postgres:16-alpine
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-fraudguard}
+      POSTGRES_DB: ${POSTGRES_DB:-fraudguard}
+      PGPASSWORD: ${POSTGRES_PASSWORD:-fraudguard}
+    volumes:
+      - ./infra/postgres:/scripts:ro
+    entrypoint: ["sh", "/scripts/ensure-mlflow-db.sh"]
+    restart: "no"
+
+  # S3-compatible object storage (community build; minio/minio is no longer published).
+  minio:
+    image: pgsty/minio:RELEASE.2026-08-04T00-00-00Z
+    command: ["server", "/data", "--console-address", ":9001"]
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER:-minioadmin}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:-minioadmin}
+    ports:
+      - "9000:9000"  # S3 API
+      - "9001:9001"  # Web console
+    volumes:
+      - minio_data:/data
+
+  # One-shot job: create the S3 buckets with boto3, then exit 0.
+  minio-init:
+    build: ./infra/mlflow
+    image: fraudguard-mlflow:3.18.1
+    depends_on:
+      minio:
+        condition: service_started
+    environment:
+      AWS_ACCESS_KEY_ID: ${MINIO_ROOT_USER:-minioadmin}
+      AWS_SECRET_ACCESS_KEY: ${MINIO_ROOT_PASSWORD:-minioadmin}
+      MLFLOW_S3_ENDPOINT_URL: http://minio:9000
+    volumes:
+      - ./infra/minio:/scripts:ro
+    command: ["python", "/scripts/create_buckets.py"]
+    restart: "no"
+
+  # MLflow Tracking Server + Model Registry, proxying artifacts to MinIO.
+  mlflow:
+    build: ./infra/mlflow
+    image: fraudguard-mlflow:3.18.1
+    depends_on:
+      postgres-init:
+        condition: service_completed_successfully
+      minio-init:
+        condition: service_completed_successfully
+    environment:
+      AWS_ACCESS_KEY_ID: ${MINIO_ROOT_USER:-minioadmin}
+      AWS_SECRET_ACCESS_KEY: ${MINIO_ROOT_PASSWORD:-minioadmin}
+      MLFLOW_S3_ENDPOINT_URL: http://minio:9000
+    command:
+      - mlflow
+      - server
+      - --host
+      - 0.0.0.0
+      - --port
+      - "5000"
+      - --backend-store-uri
+      - postgresql+psycopg2://${POSTGRES_USER:-fraudguard}:${POSTGRES_PASSWORD:-fraudguard}@postgres:5432/mlflow
+      - --artifacts-destination
+      - s3://mlflow-artifacts/
+      - --serve-artifacts
+      - --allowed-hosts
+      - mlflow:*,localhost:*,127.0.0.1:*
+    ports:
+      - "5000:5000"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:5000/health', timeout=3)"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 20s
+
   api:
     build:
       context: .
@@ -21,10 +101,18 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
+      mlflow:
+        condition: service_started
     environment:
       DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-fraudguard}:${POSTGRES_PASSWORD:-fraudguard}@postgres:5432/${POSTGRES_DB:-fraudguard}
       MODEL_PATH: /app/artifacts/baseline_lgbm.joblib
       MODEL_VERSION: ${MODEL_VERSION:-v1.0.0}
+      MODEL_SOURCE: mlflow
+      MLFLOW_TRACKING_URI: http://mlflow:5000
+      MLFLOW_MODEL_NAME: ${MLFLOW_MODEL_NAME:-fraudguard-lgbm}
+      MLFLOW_MODEL_ALIAS: ${MLFLOW_MODEL_ALIAS:-production}
+      MLFLOW_HTTP_REQUEST_TIMEOUT: "5"
+      MLFLOW_HTTP_REQUEST_MAX_RETRIES: "0"
     ports:
       - "8000:8000"
     volumes:
@@ -32,3 +120,4 @@ services:
 
 volumes:
   postgres_data:
+  minio_data:

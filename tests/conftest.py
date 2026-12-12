@@ -1,3 +1,5 @@
+from pathlib import Path
+
 import numpy as np
 import pandas as pd
 import pytest
@@ -33,3 +35,10 @@ def valid_training_df(valid_inference_df: pd.DataFrame) -> pd.DataFrame:
     df = valid_inference_df.copy()
     df["Class"] = [0, 1, 0, 1, 0, 0]
     return df
+
+
+@pytest.fixture
+def mlflow_tmp_uri(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> str:
+    """Return a throwaway SQLite MLflow tracking URI isolated from any real server."""
+    monkeypatch.delenv("MLFLOW_TRACKING_URI", raising=False)
+    return f"sqlite:///{(tmp_path / 'mlflow.db').as_posix()}"

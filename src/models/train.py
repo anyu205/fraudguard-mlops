@@ -1,3 +1,4 @@
+import os
 import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
@@ -34,6 +35,7 @@ from sklearn.metrics import (
 
 from src.data_validation.schema import validate_training_data
 from src.features.engineer import FEATURE_COLUMNS, build_features
+from src.models.tracking import log_training_run
 
 CONFIG_PATH = Path("configs/config.yaml")
 
@@ -287,14 +289,29 @@ def _render_evaluation_panel(
     console.print(Panel(summary, title="Validation Summary", expand=False))
 
 
-def run_training(config_path: Path = CONFIG_PATH) -> dict[str, float]:
+def run_training(
+    config_path: Path = CONFIG_PATH,
+    *,
+    param_overrides: dict[str, Any] | None = None,
+    max_scale_pos_weight: float | None = None,
+    run_name: str | None = None,
+    enable_mlflow: bool | None = None,
+) -> dict[str, float]:
     """Run validation, chronological split, LightGBM training, evaluation, and saving.
 
     Args:
         config_path: Path to the training YAML configuration file.
+        param_overrides: LightGBM params that replace the ones in the config file.
+        max_scale_pos_weight: Cap for scale_pos_weight; overrides the config value.
+        run_name: Display name of the MLflow run (duplicates are allowed).
+        enable_mlflow: Force MLflow tracking on/off; None follows the config file.
 
     Returns:
         Dictionary of validation evaluation metrics.
+
+    Raises:
+        ValueError: If the model type is unsupported, tracking is enabled without a
+            tracking URI, or the PR-AUC evaluation gate fails (after the run is logged).
     """
     console = Console()
     cfg = load_config(config_path)
@@ -302,6 +319,13 @@ def run_training(config_path: Path = CONFIG_PATH) -> dict[str, float]:
     input_path = Path(cfg["data"]["input_path"])
     output_path = Path(cfg["data"]["output_path"])
     train_ratio = float(cfg["data"]["train_ratio"])
+
+    mlflow_cfg = cfg.get("mlflow") or {}
+    mlflow_enabled = (
+        enable_mlflow
+        if enable_mlflow is not None
+        else bool(mlflow_cfg.get("enabled", False))
+    )
 
     df = pd.read_parquet(input_path)
     df = validate_training_data(df)
@@ -316,9 +340,13 @@ def run_training(config_path: Path = CONFIG_PATH) -> dict[str, float]:
         raise ValueError(
             f"Unsupported model type: {model_cfg.get('type')}; expected 'lightgbm'"
         )
-    params = dict(model_cfg["params"])
+    params = {**model_cfg["params"], **(param_overrides or {})}
     imbalance_ratio = compute_scale_pos_weight(y_train)
-    max_weight = float(model_cfg.get("max_scale_pos_weight", 3.0))
+    max_weight = float(
+        max_scale_pos_weight
+        if max_scale_pos_weight is not None
+        else model_cfg.get("max_scale_pos_weight", 3.0)
+    )
     effective_weight = min(imbalance_ratio, max_weight)
 
     console.print(
@@ -359,9 +387,43 @@ def run_training(config_path: Path = CONFIG_PATH) -> dict[str, float]:
 
     metrics = evaluate_model(y_val, y_prob, threshold)
     min_pr_auc = float(cfg["evaluation"]["min_pr_auc"])
+    gate_passed = metrics["pr_auc"] >= min_pr_auc
     _render_evaluation_panel(console, metrics, min_pr_auc, output_path)
 
-    if metrics["pr_auc"] < min_pr_auc:
+    if mlflow_enabled:
+        tracking_uri = os.getenv("MLFLOW_TRACKING_URI") or mlflow_cfg.get("tracking_uri")
+        if not tracking_uri:
+            raise ValueError(
+                "MLflow is enabled but no tracking URI is set; "
+                "set MLFLOW_TRACKING_URI or mlflow.tracking_uri in the config"
+            )
+        run_info = log_training_run(
+            tracking_uri=tracking_uri,
+            experiment_name=mlflow_cfg["experiment_name"],
+            registered_model_name=mlflow_cfg["registered_model_name"],
+            run_name=run_name or "baseline-lgbm",
+            params={
+                **params,
+                "scale_pos_weight": effective_weight,
+                "max_scale_pos_weight": max_weight,
+                "train_ratio": train_ratio,
+                "input_path": str(input_path),
+            },
+            metrics=metrics,
+            model=model,
+            X_sample=X_val.head(5),
+            y_val=y_val,
+            y_prob=y_prob,
+            threshold=threshold,
+            gate_passed=gate_passed,
+            artifact_location=mlflow_cfg.get("artifact_location"),
+        )
+        console.print(
+            f"MLflow run [bold]{run_info['run_id']}[/] "
+            f"(registered version: {run_info['model_version']})"
+        )
+
+    if not gate_passed:
         raise ValueError(
             f"PR_AUC is lower than minimum threshold, current is {metrics['pr_auc']}"
         )
