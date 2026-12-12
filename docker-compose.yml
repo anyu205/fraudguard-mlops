@@ -101,12 +101,18 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
+      mlflow:
+        condition: service_started
     environment:
       DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-fraudguard}:${POSTGRES_PASSWORD:-fraudguard}@postgres:5432/${POSTGRES_DB:-fraudguard}
       MODEL_PATH: /app/artifacts/baseline_lgbm.joblib
       MODEL_VERSION: ${MODEL_VERSION:-v1.0.0}
-      MODEL_SOURCE: local  # Task 4 switches this to mlflow
+      MODEL_SOURCE: mlflow
       MLFLOW_TRACKING_URI: http://mlflow:5000
+      MLFLOW_MODEL_NAME: ${MLFLOW_MODEL_NAME:-fraudguard-lgbm}
+      MLFLOW_MODEL_ALIAS: ${MLFLOW_MODEL_ALIAS:-production}
+      MLFLOW_HTTP_REQUEST_TIMEOUT: "5"
+      MLFLOW_HTTP_REQUEST_MAX_RETRIES: "0"
     ports:
       - "8000:8000"
     volumes:
