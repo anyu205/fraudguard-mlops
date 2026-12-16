@@ -29,6 +29,11 @@ evaluation:
   min_pr_auc: 0.70
   threshold: 0.5
 
+evaluation_gate:
+  min_pr_auc_gain: 0.0        # candidate must be strictly better than production
+  max_latency_p95_ms: 50.0    # one row: build_features + predict_proba
+  latency_samples: 200
+
 mlflow:
   enabled: true
   tracking_uri: "http://localhost:5000"
