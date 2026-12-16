@@ -24,7 +24,9 @@ model:
     verbose: -1
 
 evaluation:
-  min_pr_auc: 0.80
+  # Sanity floor only: the v1.0 model itself scores 0.7157 on the v2.0 holdout.
+  # Comparing a candidate with production is the evaluation gate's job.
+  min_pr_auc: 0.70
   threshold: 0.5
 
 mlflow:
