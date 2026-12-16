@@ -48,7 +48,11 @@ def _gate_passed_tag(client: MlflowClient, mv: ModelVersion) -> str | None:
 def select_best_version(
     client: MlflowClient, model_name: str, metric: str = "pr_auc"
 ) -> int:
-    """Pick the version with the highest ``metric`` among gate-passed runs.
+    """Pick the best gate-passed version trained on the newest data version.
+
+    Stored metrics are only comparable within one data version, because each
+    version has its own holdout. Use ``scripts/evaluate_gate.py`` to compare
+    models trained on different data.
 
     Args:
         client: MLflow client bound to the tracking server.
@@ -61,27 +65,23 @@ def select_best_version(
     Raises:
         ValueError: No version has a run with ``gate_passed="true"`` and the metric.
     """
-    best_version: int | None = None
-    best_score = float("-inf")
+    eligible: list[tuple[int, float, str | None]] = []
     for mv in _iter_versions(client, model_name):
         if not mv.run_id:
             continue
         run = client.get_run(mv.run_id)
-        if run.data.tags.get("gate_passed") != "true":
-            continue
         score = run.data.metrics.get(metric)
-        if score is None:
+        if run.data.tags.get("gate_passed") != "true" or score is None:
             continue
-        version = int(mv.version)
-        if score > best_score or (
-            score == best_score and version > (best_version or 0)
-        ):
-            best_version, best_score = version, score
-    if best_version is None:
+        eligible.append((int(mv.version), score, run.data.params.get("data_md5")))
+    if not eligible:
         raise ValueError(
             f"No gate-passed version of '{model_name}' has metric '{metric}'."
         )
-    return best_version
+
+    newest_md5 = max(eligible, key=lambda item: item[0])[2]
+    comparable = [item for item in eligible if item[2] == newest_md5]
+    return max(comparable, key=lambda item: (item[1], item[0]))[0]
 
 
 def promote(
@@ -174,7 +174,7 @@ def build_parser() -> argparse.ArgumentParser:
     action.add_argument(
         "--best",
         action="store_true",
-        help="Promote the gate-passed version with the best PR-AUC.",
+        help="Promote the best gate-passed PR-AUC on the newest data version.",
     )
     action.add_argument(
         "--rollback",
