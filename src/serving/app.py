@@ -2,7 +2,6 @@ import time
 from contextlib import asynccontextmanager
 from typing import Annotated
 
-import joblib
 import pandas as pd
 from fastapi import Depends, FastAPI, HTTPException, Request, status
 from sqlalchemy import text
@@ -13,6 +12,7 @@ from src.data_validation.schema import validate_inference_data
 from src.features.engineer import build_features
 from src.serving.config import Settings
 from src.serving.database import PredictionLog, get_db, init_db
+from src.serving.model_loader import load_serving_model
 from src.serving.schemas import HealthResponse, PredictionResponse, TransactionRequest
 
 DbSession = Annotated[Session, Depends(get_db)]
@@ -20,15 +20,15 @@ DbSession = Annotated[Session, Depends(get_db)]
 async def lifespan(app: FastAPI):
     settings = Settings()
     init_db()
-    if settings.model_path.exists():
-        artifact = joblib.load(settings.model_path)
-        app.state.model = artifact["model"]
-        app.state.threshold = float(artifact["threshold"])
-        app.state.model_version = settings.model_version
-    else:
+    loaded = load_serving_model(settings)
+    if loaded is None:
         app.state.model = None
         app.state.threshold = 0.5
         app.state.model_version = settings.model_version
+    else:
+        app.state.model = loaded.model
+        app.state.threshold = loaded.threshold
+        app.state.model_version = loaded.model_version
     yield
     app.state.model = None
 

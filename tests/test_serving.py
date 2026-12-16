@@ -1,7 +1,10 @@
 from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 
 import joblib
+import mlflow
+import mlflow.lightgbm
 import numpy as np
 import pandas as pd
 import pytest
@@ -65,6 +68,7 @@ def serving_context(
     model_path = tmp_path / "dummy_model.joblib"
     _create_dummy_artifact(model_path)
 
+    monkeypatch.setenv("MODEL_SOURCE", "local")
     monkeypatch.setenv("DATABASE_URL", db_url)
     monkeypatch.setenv("MODEL_PATH", str(model_path))
     monkeypatch.setenv("MODEL_VERSION", "v1-test")
@@ -179,6 +183,7 @@ def test_predict_returns_503_when_model_missing(
     )
     init_db(test_engine)
 
+    monkeypatch.setenv("MODEL_SOURCE", "local")
     monkeypatch.setenv("DATABASE_URL", db_url)
     monkeypatch.setenv("MODEL_PATH", str(tmp_path / "nonexistent.joblib"))
     monkeypatch.setenv("MODEL_VERSION", "v1-missing")
@@ -205,3 +210,134 @@ def test_predict_returns_503_when_model_missing(
     finally:
         app.dependency_overrides.clear()
         test_engine.dispose()
+
+
+def _log_registered_model(
+    tracking_uri: str,
+    artifact_root: str,
+    *,
+    threshold: str | None = None,
+) -> str:
+    """Log a tiny LGBMClassifier as a new version of fraudguard-lgbm.
+
+    Returns the new version number as a string.
+    """
+    mlflow.set_tracking_uri(tracking_uri)
+    client = mlflow.MlflowClient(tracking_uri=tracking_uri)
+    experiment = client.get_experiment_by_name("serving-test")
+    experiment_id = (
+        experiment.experiment_id
+        if experiment
+        else client.create_experiment("serving-test", artifact_location=artifact_root)
+    )
+
+    X = build_features(make_inference_df(n_rows=40))
+    y = pd.Series([0, 1] * 20)
+    model = LGBMClassifier(
+        n_estimators=2, max_depth=2, min_child_samples=2, random_state=42, verbose=-1
+    ).fit(X, y)
+
+    with mlflow.start_run(experiment_id=experiment_id):
+        if threshold is not None:
+            mlflow.set_tag("decision_threshold", threshold)
+        info = mlflow.lightgbm.log_model(
+            model, name="model", registered_model_name="fraudguard-lgbm"
+        )
+    versions = client.search_model_versions("name='fraudguard-lgbm'")
+    assert info.model_uri
+    return str(max(int(v.version) for v in versions))
+
+
+@contextmanager
+def _serving_client(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, tracking_uri: str
+) -> Iterator[tuple[TestClient, sessionmaker[Session]]]:
+    """Start the API in MLflow mode with an isolated SQLite prediction DB."""
+    db_url = f"sqlite:///{(tmp_path / 'serving.db').as_posix()}"
+    test_engine = build_engine(db_url)
+    testing_session_local = sessionmaker(
+        autocommit=False, autoflush=False, bind=test_engine
+    )
+    init_db(test_engine)
+
+    monkeypatch.setenv("MODEL_SOURCE", "mlflow")
+    monkeypatch.setenv("MLFLOW_TRACKING_URI", tracking_uri)
+    monkeypatch.setenv("MLFLOW_MODEL_NAME", "fraudguard-lgbm")
+    monkeypatch.setenv("MLFLOW_MODEL_ALIAS", "production")
+    monkeypatch.setenv("DATABASE_URL", db_url)
+    monkeypatch.setattr(db_module, "engine", test_engine)
+    monkeypatch.setattr(db_module, "SessionLocal", testing_session_local)
+
+    def _override_get_db() -> Iterator[Session]:
+        db = testing_session_local()
+        try:
+            yield db
+        finally:
+            db.close()
+
+    app.dependency_overrides[get_db] = _override_get_db
+    try:
+        with TestClient(app) as client:
+            yield client, testing_session_local
+    finally:
+        app.dependency_overrides.clear()
+        test_engine.dispose()
+
+
+def test_serving_loads_production_model_from_mlflow_registry(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mlflow_tmp_uri: str
+) -> None:
+    """The @production alias is resolved, its threshold tag is used and logged."""
+    artifact_root = (tmp_path / "artifacts").as_uri()
+    version = _log_registered_model(mlflow_tmp_uri, artifact_root, threshold="0.42")
+    mlflow.MlflowClient(tracking_uri=mlflow_tmp_uri).set_registered_model_alias(
+        "fraudguard-lgbm", "production", version
+    )
+
+    with _serving_client(tmp_path, monkeypatch, mlflow_tmp_uri) as (client, session_factory):
+        health = client.get("/health").json()
+        assert health["status"] == "ok"
+        assert health["model_loaded"] is True
+        assert health["model_version"] == "fraudguard-lgbm:v1@production"
+
+        response = client.post("/predict", json=_valid_payload())
+        assert response.status_code == 200
+        body = response.json()
+        assert body["threshold"] == 0.42
+        assert body["model_version"] == "fraudguard-lgbm:v1@production"
+
+        with session_factory() as db:
+            log = db.query(PredictionLog).one()
+            assert log.model_version == "fraudguard-lgbm:v1@production"
+
+
+def test_serving_degrades_gracefully_when_mlflow_alias_missing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mlflow_tmp_uri: str
+) -> None:
+    """An empty registry must not crash startup: /health degraded, /predict 503."""
+    with _serving_client(tmp_path, monkeypatch, mlflow_tmp_uri) as (client, _):
+        health = client.get("/health").json()
+        assert health["status"] == "degraded"
+        assert health["model_loaded"] is False
+
+        assert client.post("/predict", json=_valid_payload()).status_code == 503
+
+
+def test_serving_reloads_new_production_version_on_restart(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mlflow_tmp_uri: str
+) -> None:
+    """After promoting v2, a fresh startup reports v2 (the model is loaded once)."""
+    artifact_root = (tmp_path / "artifacts").as_uri()
+    mlflow_client = mlflow.MlflowClient(tracking_uri=mlflow_tmp_uri)
+    v1 = _log_registered_model(mlflow_tmp_uri, artifact_root)
+    mlflow_client.set_registered_model_alias("fraudguard-lgbm", "production", v1)
+
+    with _serving_client(tmp_path, monkeypatch, mlflow_tmp_uri) as (client, _):
+        assert client.get("/health").json()["model_version"] == "fraudguard-lgbm:v1@production"
+
+    v2 = _log_registered_model(mlflow_tmp_uri, artifact_root)
+    assert v2 == "2"
+    mlflow_client.set_registered_model_alias("fraudguard-lgbm", "production", v2)
+
+    with _serving_client(tmp_path, monkeypatch, mlflow_tmp_uri) as (client, _):
+        assert client.get("/health").json()["model_version"] == "fraudguard-lgbm:v2@production"

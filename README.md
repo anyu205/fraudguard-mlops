@@ -115,7 +115,7 @@ This chronologically splits the 284,807 transactions into three Parquet datasets
 ```bash
 uv run python -m src.models.train  # Train LightGBM baseline & validate PR-AUC gate
 make lint                          # uv run ruff check .
-make test                          # uv run pytest (26 tests)
+make test                          # uv run pytest (39 tests)
 ```
 
 ### 4. Run Inference API & PostgreSQL with Docker Compose
@@ -124,6 +124,23 @@ docker compose up --build -d
 curl http://localhost:8000/health
 uv run python scripts/smoke_test_100.py
 ```
+
+### 5. Experiment Tracking & Model Registry (Week 3)
+The stack also runs MinIO (S3 artifact store) and an MLflow Tracking Server:
+
+- MLflow UI: <http://localhost:5000>
+- MinIO Console: <http://localhost:9001> (default `minioadmin` / `minioadmin`)
+
+```bash
+make up                     # docker compose up --build -d
+make experiments            # 5 LightGBM configs logged to MLflow (params, metrics, PR curve, feature importance)
+make promote best=1         # move @production to the best gate-passed PR-AUC (or v=3 / rollback=1)
+docker compose restart api  # the API loads models:/fraudguard-lgbm@production once at startup
+curl http://localhost:8000/health   # model_version = fraudguard-lgbm:v<N>@production
+```
+
+Promoting archives the previous holder (`@previous-production`, tag `lifecycle=archived`),
+so `make promote rollback=1` followed by an API restart restores it.
 
 ---
 
@@ -134,7 +151,7 @@ uv run python scripts/smoke_test_100.py
 | Metric | Baseline | Optimized | Target | Status |
 | :--- | :--- | :--- | :--- | :--- |
 | Model Quality (PR-AUC) | **0.8163** *(ROC-AUC: 0.9464, F1: 0.8193)* | _TBD (Week 4)_ | > 0.80 | Baseline Passed |
-| Serving Docker Image Size | _TBD (Week 2)_ | _TBD (Week 2)_ | < 400 MB | Pending |
+| Serving Docker Image Size | **1.08 GB** (Week 2) / **1.21 GB** (Week 3, with `mlflow-skinny`) | _TBD (Week 6)_ | < 400 MB | Not met (pyarrow, scipy, pandas dominate) |
 | Inference p95 Latency (500 VUs) | _TBD (Week 6)_ | _TBD (Week 6)_ | < 30 ms | Pending |
 | K8s HPA Autoscaling | 2 Pods | _TBD (Week 6)_ | Auto-scale to 4 Pods at CPU > 70% | Pending |
 
@@ -145,7 +162,7 @@ uv run python scripts/smoke_test_100.py
 - [x] **Stage 0 — Setup & Foundations:** Project scaffolding, `uv` (Python 3.11), `Makefile`, chronological Parquet data pipeline with reproducible drift injection.
 - [x] **Week 1 — Validation & Baseline Model:** Pandera schemas, shared stateless feature engineering, LightGBM baseline (`PR-AUC = 0.8163 > 0.80`), 17 `pytest` unit tests.
 - [x] **Week 2 — Inference API & Docker:** FastAPI + Pydantic (`/predict`, `/health`), PostgreSQL prediction logging via SQLAlchemy, multi-stage `Dockerfile.serve`, `docker-compose.yml`, 100-request smoke test, and 9 API tests (`26` total).
-- [ ] **Week 3 — Experiment Tracking & Registry:** MinIO + MLflow Tracking Server, Model Registry (`Staging` → `Production`), dynamic model loading in FastAPI.
+- [x] **Week 3 — Experiment Tracking & Registry:** MinIO + MLflow Tracking Server, Model Registry (`@staging` → `@production` aliases), 5-run tuning sweep, promotion/rollback CLI, dynamic model loading in FastAPI (`39` tests total).
 - [ ] **Week 4 — Data Versioning & Evaluation Gate:** DVC remote on MinIO (`v1.0` / `v2.0`), automated Model Evaluation Gate comparing PR-AUC and latency.
 - [ ] **Week 5 — Orchestration & CI/CD:** End-to-end Prefect training flow, GitHub Actions workflow (`Ruff`, `pytest`, Docker build & push to GHCR).
 - [ ] **Week 6 — ONNX Runtime & Kubernetes:** LightGBM → ONNX conversion, Locust load testing (500 virtual users), local Kubernetes deployment with HPA.

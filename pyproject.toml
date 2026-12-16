@@ -12,6 +12,7 @@ dependencies = [
     "joblib>=1.6.0",
     "kagglehub>=1.0.3",
     "lightgbm>=4.7.0",
+    "mlflow-skinny==3.18.1",
     "numpy>=2.4.6",
     "pandas>=3.1.1",
     "pandera>=0.36.0",
@@ -21,6 +22,7 @@ dependencies = [
     "pyyaml>=6.0.4",
     "rich>=15.0.0",
     "scikit-learn>=1.9.1",
+    "skops>=0.16",
     "sqlalchemy>=2.1.9",
     "uvicorn[standard]>=0.54.0",
 ]
@@ -35,10 +37,17 @@ build-backend = "uv_build"
 [dependency-groups]
 dev = [
     "httpx>=0.29.0",
+    "mlflow==3.18.1",
     "pytest>=9.2.0",
     "ruff>=0.17.6",
+]
+train = [
+    "matplotlib>=3.10.0",
 ]
 
 [tool.pytest.ini_options]
 pythonpath = ["."]
 testpaths = ["tests"]
+
+[tool.uv]
+default-groups = ["dev", "train"]
