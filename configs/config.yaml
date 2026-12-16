@@ -1,5 +1,5 @@
 data:
-  input_path: "data/processed/transactions_v1.parquet"
+  input_path: "data/processed/transactions.parquet"
   output_path: "artifacts/baseline_lgbm.joblib"
   train_ratio: 0.7
 
@@ -24,8 +24,15 @@ model:
     verbose: -1
 
 evaluation:
-  min_pr_auc: 0.80
+  # Sanity floor only: the v1.0 model itself scores 0.7157 on the v2.0 holdout.
+  # Comparing a candidate with production is the evaluation gate's job.
+  min_pr_auc: 0.70
   threshold: 0.5
+
+evaluation_gate:
+  min_pr_auc_gain: 0.0        # candidate must be strictly better than production
+  max_latency_p95_ms: 50.0    # one row: build_features + predict_proba
+  latency_samples: 200
 
 mlflow:
   enabled: true

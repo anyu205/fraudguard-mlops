@@ -1,4 +1,5 @@
-.PHONY: help lint test format rfix up down experiments promote
+.PHONY: help lint test format rfix up down experiments promote \
+	dvc-setup data-push data-pull
 .DEFAULT_GOAL := help
 
 UV := uv run
@@ -7,6 +8,8 @@ COMPOSE ?= docker compose
 
 # make promote v=3 | best=1 | rollback=1
 PROMOTE_ARGS := $(if $(v),--version $(v),$(if $(best),--best,$(if $(rollback),--rollback)))
+MINIO_ROOT_USER ?= minioadmin
+MINIO_ROOT_PASSWORD ?= minioadmin
 
 help:
 	@echo Available commands:
@@ -16,6 +19,8 @@ help:
 	@echo "  make down      - Stop the Docker stack"
 	@echo "  make experiments - Run the 5-config MLflow sweep"
 	@echo "  make promote v=3 | best=1 | rollback=1 - Move @production"
+	@echo "  make dvc-setup - Store local MinIO keys for DVC"
+	@echo "  make data-push | data-pull - Sync the dataset with MinIO"
 
 lint:
 	$(UV) ruff check .
@@ -41,3 +46,13 @@ experiments:
 promote:
 	$(if $(PROMOTE_ARGS),,$(error Usage: make promote v=3 | best=1 | rollback=1))
 	$(UV) python scripts/promote_model.py $(PROMOTE_ARGS)
+
+dvc-setup:
+	$(UV) dvc remote modify --local minio access_key_id $(MINIO_ROOT_USER)
+	$(UV) dvc remote modify --local minio secret_access_key $(MINIO_ROOT_PASSWORD)
+
+data-push:
+	$(UV) dvc push
+
+data-pull:
+	$(UV) dvc pull

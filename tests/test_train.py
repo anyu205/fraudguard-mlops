@@ -1,3 +1,4 @@
+import hashlib
 from pathlib import Path
 
 import joblib
@@ -7,6 +8,7 @@ import pytest
 import yaml
 from mlflow import MlflowClient
 
+from src.data_versioning.dataset import DataVersionMismatchError
 from src.models.train import (
     compute_scale_pos_weight,
     evaluate_model,
@@ -195,6 +197,12 @@ def test_run_training_logs_to_mlflow_when_enabled(
     assert run.data.tags["mlflow.runName"] == "test-override"
     assert run.data.tags["gate_passed"] == "true"
     assert run.data.metrics["pr_auc"] == pytest.approx(metrics["pr_auc"])
+    # Week 4: the run records which data it used and where training stopped.
+    expected_md5 = hashlib.md5(parquet_path.read_bytes()).hexdigest()
+    assert run.data.params["data_md5"] == expected_md5
+    assert run.data.params["data_rows"] == str(n_rows)
+    last_train_time = df["Time"].iloc[int(n_rows * 0.7) - 1]
+    assert float(run.data.params["train_time_max"]) == pytest.approx(last_train_time)
     staging = client.get_model_version_by_alias("test-model", "staging")
     assert staging.run_id == run.info.run_id
 
@@ -213,3 +221,32 @@ def test_run_training_logs_to_mlflow_when_enabled(
     assert client.get_model_version_by_alias("test-model", "staging").version == (
         staging.version
     )
+
+
+def test_run_training_stops_on_stale_data(tmp_path: Path, mlflow_tmp_uri: str) -> None:
+    """A data file that does not match its .dvc pointer must not produce a run."""
+    parquet_path = tmp_path / "data.parquet"
+    make_inference_df(n_rows=6).to_parquet(parquet_path, index=False)
+    (tmp_path / "data.parquet.dvc").write_text(
+        f"outs:\n- md5: {'0' * 32}\n  path: data.parquet\n", encoding="utf-8"
+    )
+    cfg_path = tmp_path / "config.yaml"
+    cfg = {
+        "data": {
+            "input_path": str(parquet_path),
+            "output_path": str(tmp_path / "model.joblib"),
+            "train_ratio": 0.7,
+        },
+        "mlflow": {
+            "enabled": True,
+            "tracking_uri": mlflow_tmp_uri,
+            "experiment_name": "stale-data",
+        },
+    }
+    cfg_path.write_text(yaml.safe_dump(cfg), encoding="utf-8")
+
+    with pytest.raises(DataVersionMismatchError, match="dvc pull"):
+        run_training(cfg_path)
+
+    client = MlflowClient(tracking_uri=mlflow_tmp_uri)
+    assert client.get_experiment_by_name("stale-data") is None

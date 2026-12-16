@@ -1,4 +1,5 @@
 import os
+import sys
 import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
@@ -34,6 +35,7 @@ from sklearn.metrics import (
 )
 
 from src.data_validation.schema import validate_training_data
+from src.data_versioning.dataset import resolve_data_md5
 from src.features.engineer import FEATURE_COLUMNS, build_features
 from src.models.tracking import log_training_run
 
@@ -312,6 +314,7 @@ def run_training(
     Raises:
         ValueError: If the model type is unsupported, tracking is enabled without a
             tracking URI, or the PR-AUC evaluation gate fails (after the run is logged).
+        DataVersionMismatchError: If the data file does not match its .dvc pointer.
     """
     console = Console()
     cfg = load_config(config_path)
@@ -327,6 +330,7 @@ def run_training(
         else bool(mlflow_cfg.get("enabled", False))
     )
 
+    data_md5 = resolve_data_md5(input_path)  # stops here if the file is stale
     df = pd.read_parquet(input_path)
     df = validate_training_data(df)
     train_df, val_df = split_chronological(df, train_ratio)
@@ -408,6 +412,9 @@ def run_training(
                 "max_scale_pos_weight": max_weight,
                 "train_ratio": train_ratio,
                 "input_path": str(input_path),
+                "data_md5": data_md5,
+                "data_rows": len(df),
+                "train_time_max": float(train_df["Time"].max()),
             },
             metrics=metrics,
             model=model,
@@ -443,4 +450,7 @@ def run_training(
 
 
 if __name__ == "__main__":
+    # MLflow prints emoji, which a cp1252 Windows console cannot encode.
+    for stream in (sys.stdout, sys.stderr):
+        stream.reconfigure(encoding="utf-8")  # type: ignore[union-attr]
     run_training()
