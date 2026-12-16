@@ -122,7 +122,7 @@ def save_and_report(splits: dict[str, pd.DataFrame], output_dir: Path) -> None:
     output_dir.mkdir(parents=True, exist_ok=True)
     for name, df in splits.items():
         output_path = output_dir / f"{name}.parquet"
-        df.to_parquet(name, index=False)
+        df.to_parquet(output_path, index=False)
         summary.append(summarize_split(output_path, df))
     summary_df = pd.DataFrame(summary)
     print(summary_df.to_string(index=False))
