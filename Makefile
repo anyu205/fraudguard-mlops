@@ -1,5 +1,5 @@
 .PHONY: help lint test format rfix up down experiments promote \
-	dvc-setup data-push data-pull
+	train gate dvc-setup data-push data-pull
 .DEFAULT_GOAL := help
 
 UV := uv run
@@ -8,6 +8,8 @@ COMPOSE ?= docker compose
 
 # make promote v=3 | best=1 | rollback=1
 PROMOTE_ARGS := $(if $(v),--version $(v),$(if $(best),--best,$(if $(rollback),--rollback)))
+# make gate [v=3] [dry=1]
+GATE_ARGS := $(if $(v),--version $(v)) $(if $(dry),--dry-run)
 MINIO_ROOT_USER ?= minioadmin
 MINIO_ROOT_PASSWORD ?= minioadmin
 
@@ -19,6 +21,8 @@ help:
 	@echo "  make down      - Stop the Docker stack"
 	@echo "  make experiments - Run the 5-config MLflow sweep"
 	@echo "  make promote v=3 | best=1 | rollback=1 - Move @production"
+	@echo "  make train     - Train on the current data version"
+	@echo "  make gate [v=3] [dry=1] - Promote only if better than @production"
 	@echo "  make dvc-setup - Store local MinIO keys for DVC"
 	@echo "  make data-push | data-pull - Sync the dataset with MinIO"
 
@@ -46,6 +50,13 @@ experiments:
 promote:
 	$(if $(PROMOTE_ARGS),,$(error Usage: make promote v=3 | best=1 | rollback=1))
 	$(UV) python scripts/promote_model.py $(PROMOTE_ARGS)
+
+train:
+	$(UV) python -m src.models.train
+
+# Exit code 3 means "rejected"; make then prints "Error 3", which is expected.
+gate:
+	$(UV) python scripts/evaluate_gate.py $(GATE_ARGS)
 
 dvc-setup:
 	$(UV) dvc remote modify --local minio access_key_id $(MINIO_ROOT_USER)

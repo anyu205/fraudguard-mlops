@@ -68,9 +68,13 @@ flowchart LR
 ├── pipelines/                  # Prefect orchestration flows (training & drift monitoring)
 ├── scripts/
 │   ├── prepare_data.py         # Chronological data splitting and controlled drift injection
+│   ├── build_dataset.py        # Writes the DVC-tracked dataset from chosen splits
+│   ├── evaluate_gate.py        # Promotes a candidate only if it beats production
+│   ├── promote_model.py        # Manual promotion and rollback
 │   └── smoke_test_100.py       # End-to-end 100-request smoke test against /predict
 ├── src/
 │   ├── data_validation/        # Pandera data schemas
+│   ├── data_versioning/        # Dataset builder and data version check
 │   ├── features/               # Shared feature engineering logic (train & serve)
 │   ├── models/                 # LightGBM training, evaluation gate, and ONNX export
 │   └── serving/                # FastAPI app, Pydantic schemas, PostgreSQL logging
@@ -112,10 +116,14 @@ This chronologically splits the 284,807 transactions into three Parquet datasets
 | `transactions_drift_v3.parquet` | 56,962 | 0.13% | 60.00% | 197.27 | 47.50 | Simulated production stream with drift (last 20%) |
 
 ### 3. Run Training, Code Quality Checks & Tests
+Training reads `data/processed/transactions.parquet`. Build it first (see section 6 for
+data versions); MLflow tracking needs the stack from section 5 to be running.
+
 ```bash
+uv run python scripts/build_dataset.py --parts data/processed/transactions_v1.parquet data/processed/transactions_v2.parquet
 uv run python -m src.models.train  # Train LightGBM baseline & validate PR-AUC gate
 make lint                          # uv run ruff check .
-make test                          # uv run pytest (39 tests)
+make test                          # uv run pytest (64 tests)
 ```
 
 ### 4. Run Inference API & PostgreSQL with Docker Compose
@@ -134,13 +142,81 @@ The stack also runs MinIO (S3 artifact store) and an MLflow Tracking Server:
 ```bash
 make up                     # docker compose up --build -d
 make experiments            # 5 LightGBM configs logged to MLflow (params, metrics, PR curve, feature importance)
-make promote best=1         # move @production to the best gate-passed PR-AUC (or v=3 / rollback=1)
+make promote best=1         # best PR-AUC on the newest data version (or v=3 / rollback=1)
 docker compose restart api  # the API loads models:/fraudguard-lgbm@production once at startup
 curl http://localhost:8000/health   # model_version = fraudguard-lgbm:v<N>@production
 ```
 
 Promoting archives the previous holder (`@previous-production`, tag `lifecycle=archived`),
 so `make promote rollback=1` followed by an API restart restores it.
+
+### 6. Data Versioning & Evaluation Gate (Week 4)
+
+DVC keeps a small pointer (`transactions.parquet.dvc`) in Git and the data itself in the
+MinIO bucket `dvc-data`.
+
+| Git tag | Contents | Rows | Frauds |
+| :--- | :--- | ---: | ---: |
+| `data-v1.0` | `transactions_v1` | 113,922 | 241 |
+| `data-v2.0` | `transactions_v1` + `transactions_v2` | 227,845 | 417 |
+
+```bash
+make up          # MinIO must be running
+make dvc-setup   # once per clone: store the local MinIO keys in .dvc/config.local
+make data-pull   # fetch the version the pointer describes
+```
+
+The bucket lives on your own machine. On a new machine it is empty, so build the data with
+`scripts/build_dataset.py` and upload it with `make data-push`.
+
+Switch data versions without changing the code:
+
+```bash
+git checkout data-v1.0 -- data/processed/transactions.parquet.dvc
+uv run dvc checkout
+# back to the current version
+git checkout HEAD -- data/processed/transactions.parquet.dvc
+uv run dvc checkout
+```
+
+Train, then let the gate decide:
+
+```bash
+make train              # logs data_md5, data_rows, train_time_max and moves @staging
+make gate               # candidate = @staging; or: make gate v=12
+make gate v=12 dry=1    # evaluate only, change nothing
+docker compose restart api
+```
+
+The gate scores candidate and production on the **same** holdout (the last 30% of the
+current data) and promotes only if PR-AUC is strictly higher and p95 latency is at most
+50 ms (`evaluation_gate` in `configs/config.yaml`). It refuses a model that may have seen
+the holdout or that has no data lineage. The decision is stored as `gate_*` tags on the
+candidate version.
+
+`scripts/evaluate_gate.py` exits `0` (promoted or unchanged), `3` (rejected) or `1` (error).
+Through `make`, a rejection prints `Error 3` and `make` itself exits `2`, so automation
+should call the script directly.
+
+#### Measured results (real data, seed 42)
+
+Stored PR-AUC values from different data versions are **not** comparable: each version has
+its own holdout. The v2.0 holdout is harder.
+
+| Model | Trained on | v1.0 holdout | v2.0 holdout | Gate on v2.0 |
+| :--- | :--- | ---: | ---: | :--- |
+| Baseline (production before Week 4 data) | v1.0 | 0.8163 | 0.7157 | - |
+| Baseline config | v2.0 | - | 0.7399 | promoted over 0.7157 |
+| exp-02 deeper trees | v2.0 | - | 0.7493 | not run |
+| exp-03 higher LR | v2.0 | - | 0.7188 | rejected against 0.7399 |
+| exp-04 stronger weight | v2.0 | - | 0.7270 | not run |
+| exp-05 conservative reg | v2.0 | - | 0.7708 | promoted over 0.7399 |
+
+* exp-05 was picked using the same holdout the gate scores on, so 0.7708 is slightly optimistic.
+* Latency of `build_features` + `predict_proba` for one row was p95 5-10 ms in these runs.
+  It varies with machine load and excludes Pandera validation and the HTTP layer.
+* The absolute floor `evaluation.min_pr_auc` is `0.70` (it was `0.80` for v1.0); it only
+  blocks broken models.
 
 ---
 
@@ -150,7 +226,7 @@ so `make promote rollback=1` followed by an API restart restores it.
 
 | Metric | Baseline | Optimized | Target | Status |
 | :--- | :--- | :--- | :--- | :--- |
-| Model Quality (PR-AUC) | **0.8163** *(ROC-AUC: 0.9464, F1: 0.8193)* | _TBD (Week 4)_ | > 0.80 | Baseline Passed |
+| Model Quality (PR-AUC) | **0.8163** *(v1.0 holdout; ROC-AUC: 0.9464, F1: 0.8193)* | **0.7708** *(v2.0 holdout; old production scores 0.7157 there)* | > 0.80 | Met on v1.0 only |
 | Serving Docker Image Size | **1.08 GB** (Week 2) / **1.21 GB** (Week 3, with `mlflow-skinny`) | _TBD (Week 6)_ | < 400 MB | Not met (pyarrow, scipy, pandas dominate) |
 | Inference p95 Latency (500 VUs) | _TBD (Week 6)_ | _TBD (Week 6)_ | < 30 ms | Pending |
 | K8s HPA Autoscaling | 2 Pods | _TBD (Week 6)_ | Auto-scale to 4 Pods at CPU > 70% | Pending |
@@ -163,7 +239,7 @@ so `make promote rollback=1` followed by an API restart restores it.
 - [x] **Week 1 — Validation & Baseline Model:** Pandera schemas, shared stateless feature engineering, LightGBM baseline (`PR-AUC = 0.8163 > 0.80`), 17 `pytest` unit tests.
 - [x] **Week 2 — Inference API & Docker:** FastAPI + Pydantic (`/predict`, `/health`), PostgreSQL prediction logging via SQLAlchemy, multi-stage `Dockerfile.serve`, `docker-compose.yml`, 100-request smoke test, and 9 API tests (`26` total).
 - [x] **Week 3 — Experiment Tracking & Registry:** MinIO + MLflow Tracking Server, Model Registry (`@staging` → `@production` aliases), 5-run tuning sweep, promotion/rollback CLI, dynamic model loading in FastAPI (`39` tests total).
-- [ ] **Week 4 — Data Versioning & Evaluation Gate:** DVC remote on MinIO (`v1.0` / `v2.0`), automated Model Evaluation Gate comparing PR-AUC and latency.
+- [x] **Week 4 — Data Versioning & Evaluation Gate:** DVC remote on MinIO (`v1.0` / `v2.0`), automated Model Evaluation Gate comparing PR-AUC and latency (`64` tests total).
 - [ ] **Week 5 — Orchestration & CI/CD:** End-to-end Prefect training flow, GitHub Actions workflow (`Ruff`, `pytest`, Docker build & push to GHCR).
 - [ ] **Week 6 — ONNX Runtime & Kubernetes:** LightGBM → ONNX conversion, Locust load testing (500 virtual users), local Kubernetes deployment with HPA.
 - [ ] **Week 7 — Observability:** Prometheus metrics instrumentation (`p50`/`p95`/`p99`, HTTP errors, fraud prediction rate) and real-time Grafana dashboard.

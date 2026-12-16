@@ -94,3 +94,18 @@ def test_cli_best_then_rollback(tmp_path: Path, mlflow_tmp_uri: str) -> None:
     assert main([*base, "--rollback"]) == 0
     assert alias_version(client, "production") == "1"
     assert main([*base, "--version", "99"]) == 1
+
+
+def test_select_best_version_stays_within_one_data_version(
+    tmp_path: Path, mlflow_tmp_uri: str
+) -> None:
+    client = make_registry(
+        tmp_path,
+        mlflow_tmp_uri,
+        [(0.8163, True), (0.7399, True), (0.7708, True), (0.7188, True)],
+    )
+    for version, data_md5 in enumerate(["a", "b", "b", "b"], start=1):
+        run_id = client.get_model_version(MODEL_NAME, str(version)).run_id
+        client.log_param(run_id, "data_md5", data_md5)
+
+    assert select_best_version(client, MODEL_NAME) == 3
