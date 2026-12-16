@@ -1,5 +1,5 @@
 data:
-  input_path: "data/processed/transactions_v1.parquet"
+  input_path: "data/processed/transactions.parquet"
   output_path: "artifacts/baseline_lgbm.joblib"
   train_ratio: 0.7
 

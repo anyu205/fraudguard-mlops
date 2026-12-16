@@ -10,3 +10,4 @@ artifacts/
 tests/
 .env
 spec.md
+.dvc/

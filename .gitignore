@@ -12,7 +12,6 @@ wheels/
 
 # Data and sensitive keys
 data/raw
-data/processed
 *.csv
 *.parquet
 .env
