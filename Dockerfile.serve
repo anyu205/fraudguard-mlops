@@ -49,4 +49,8 @@ USER 10001
 
 EXPOSE 8000
 
-CMD ["uvicorn", "src.serving.app:app", "--host", "0.0.0.0", "--port", "8000"]
+# Uvicorn workers (WEB_CONCURRENCY) share their Prometheus values through files in this
+# directory, emptied at every start. /tmp is writable even with a read-only root filesystem.
+ENV METRICS_DIR=/tmp/prometheus
+CMD ["sh", "-c", "rm -rf \"$METRICS_DIR\" && mkdir -p \"$METRICS_DIR\" \
+    && PROMETHEUS_MULTIPROC_DIR=\"$METRICS_DIR\" exec uvicorn src.serving.app:app --host 0.0.0.0 --port 8000"]
