@@ -12,6 +12,7 @@ from sqlalchemy import (
     String,
     create_engine,
 )
+from sqlalchemy.exc import IntegrityError, ProgrammingError
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column, sessionmaker
 
 from src.serving.config import Settings
@@ -36,26 +37,35 @@ class PredictionLog(Base):
     latency_ms: Mapped[float] = mapped_column(Float, nullable=False)
 
 
-def build_engine(database_url: str) -> Engine:
+def build_engine(database_url: str, pool_size: int = 10) -> Engine:
     """Create SQAlchemy with SQLite thread-safety and pool health checks."""
-    connect_args = (
-        {"check_same_thread": False} if database_url.startswith("sqlite") else {}
-    )
+    if database_url.startswith("sqlite"):
+        options: dict[str, Any] = {"connect_args": {"check_same_thread": False}}
+    else:
+        options = {"pool_size": pool_size, "max_overflow": 0}
     return create_engine(
         database_url,
-        connect_args=connect_args,
+        **options,
         pool_pre_ping=True,  # Auto detect and reconnect if Postgres container restart
     )
 
 
 settings = Settings()
-engine = build_engine(settings.database_url)
+engine = build_engine(settings.database_url, settings.db_pool_size)
 SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
 
 
 def init_db(target_engine: Engine | None = None) -> None:
-    """Create database tables if they do not exist yet."""
-    Base.metadata.create_all(bind=target_engine or engine)
+    """Create database tables if they do not exist yet.
+
+    Several workers or pods can start at once on an empty database. Only one CREATE TABLE
+    wins; the others fail, and their second pass finds the table.
+    """
+    bind = target_engine or engine
+    try:
+        Base.metadata.create_all(bind=bind)
+    except (IntegrityError, ProgrammingError):
+        Base.metadata.create_all(bind=bind)
 
 
 def get_db() -> Iterator[Session]:

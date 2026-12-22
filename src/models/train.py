@@ -13,6 +13,7 @@ import pandas as pd
 import yaml
 from lightgbm import LGBMClassifier
 from lightgbm.callback import CallbackEnv
+from mlflow import MlflowClient
 from rich.console import Console, Group
 from rich.live import Live
 from rich.panel import Panel
@@ -38,6 +39,7 @@ from sklearn.metrics import (
 from src.data_validation.schema import validate_training_data
 from src.data_versioning.dataset import resolve_data_md5
 from src.features.engineer import FEATURE_COLUMNS, build_features
+from src.models.onnx_export import attach_onnx, export_with_parity
 from src.models.tracking import log_training_run
 
 CONFIG_PATH = Path("configs/config.yaml")
@@ -491,6 +493,10 @@ def train_and_log(
     }
 
     joblib.dump(artifact, output_path)
+    # The file that MODEL_SOURCE=local serves.
+    model_bytes, report = export_with_parity(model, X_val, y_val, threshold)
+    output_path.with_suffix(".onnx").write_bytes(model_bytes)
+    console.print(f"ONNX {report}")
 
     return result
 
@@ -503,14 +509,48 @@ def run_training(
     run_name: str | None = None,
     enable_mlflow: bool | None = None,
 ) -> dict[str, float]:
-    """Train like :func:`train_and_log` but return only the validation metrics."""
-    return train_and_log(
+    """Train like :func:`train_and_log`, add the ONNX file and return the metrics.
+
+    A registered version needs its ONNX artifact before it can be gated or served.
+    """
+    result = train_and_log(
         config_path,
         param_overrides=param_overrides,
         max_scale_pos_weight=max_scale_pos_weight,
         run_name=run_name,
         enable_mlflow=enable_mlflow,
-    ).metrics
+    )
+    if result.model_version is not None:
+        export_registered_version(config_path, result.model_version)
+    return result.metrics
+
+
+def export_registered_version(config_path: Path, version: str) -> str:
+    """Add the ONNX artifact to ``version``, checked against the current holdout.
+
+    Args:
+        config_path: Training config (dataset, split, MLflow settings).
+        version: Registered version to export.
+
+    Returns:
+        The parity report as text.
+
+    Raises:
+        ParityError: The ONNX model does not match the LightGBM model.
+    """
+    cfg = load_config(config_path)
+    df = validate_training_data(pd.read_parquet(cfg["data"]["input_path"]))
+    _, holdout = split_chronological(df, float(cfg["data"]["train_ratio"]))
+    client = MlflowClient(tracking_uri=resolve_tracking_uri(cfg["mlflow"]))
+    report = attach_onnx(
+        client,
+        cfg["mlflow"]["registered_model_name"],
+        version,
+        build_features(holdout),
+        holdout["Class"],
+    )
+    print(f"v{version}: ONNX {report}")
+    return str(report)
 
 
 if __name__ == "__main__":

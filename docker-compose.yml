@@ -83,7 +83,7 @@ services:
       - s3://mlflow-artifacts/
       - --serve-artifacts
       - --allowed-hosts
-      - mlflow:*,localhost:*,127.0.0.1:*
+      - mlflow:*,localhost:*,127.0.0.1:*,host.docker.internal:*
     ports:
       - "5000:5000"
     healthcheck:
@@ -124,7 +124,7 @@ services:
         condition: service_healthy
     environment:
       DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-fraudguard}:${POSTGRES_PASSWORD:-fraudguard}@postgres:5432/${POSTGRES_DB:-fraudguard}
-      MODEL_PATH: /app/artifacts/baseline_lgbm.joblib
+      MODEL_PATH: /app/artifacts/baseline_lgbm.onnx
       MODEL_VERSION: ${MODEL_VERSION:-v1.0.0}
       MODEL_SOURCE: mlflow
       MLFLOW_TRACKING_URI: http://mlflow:5000

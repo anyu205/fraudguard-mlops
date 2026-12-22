@@ -4,10 +4,16 @@ import argparse
 import os
 import sys
 from collections.abc import Iterator
+from pathlib import Path
 
 from mlflow import MlflowClient
 from mlflow.entities.model_registry import ModelVersion
 from mlflow.exceptions import MlflowException
+
+# `python scripts/promote_model.py` puts scripts/ (not the repo root) on sys.path.
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from src.models.onnx_export import has_onnx
 
 DEFAULT_MODEL_NAME = "fraudguard-lgbm"
 DEFAULT_TRACKING_URI = "http://localhost:5000"
@@ -161,6 +167,16 @@ def rollback(client: MlflowClient, model_name: str) -> str:
     return restored
 
 
+def _warn_without_onnx(client: MlflowClient, model_name: str, version: str) -> None:
+    """Warn that the API cannot load a version without an ONNX artifact."""
+    if not has_onnx(client, client.get_model_version(model_name, version).run_id):
+        print(
+            f"WARNING: v{version} has no ONNX artifact, so the API cannot serve it; "
+            f"run `make onnx v={version}` before restarting the API.",
+            file=sys.stderr,
+        )
+
+
 def build_parser() -> argparse.ArgumentParser:
     """Build the command-line parser."""
     parser = argparse.ArgumentParser(
@@ -209,6 +225,7 @@ def main(argv: list[str] | None = None) -> int:
         if args.rollback:
             restored = rollback(client, args.model_name)
             print(f"Rolled back: @{PRODUCTION_ALIAS} is now v{restored}")
+            _warn_without_onnx(client, args.model_name, restored)
             return 0
         version = args.version
         if args.best:
@@ -225,6 +242,8 @@ def main(argv: list[str] | None = None) -> int:
         print(f"@{args.alias} is already v{new}; nothing to do.")
     else:
         print(f"@{args.alias}: {before} -> v{new}")
+    if args.alias == PRODUCTION_ALIAS:
+        _warn_without_onnx(client, args.model_name, new)
     return 0
 
 

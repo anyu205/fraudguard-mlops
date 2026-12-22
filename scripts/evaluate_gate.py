@@ -7,9 +7,6 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
 
-import mlflow
-import mlflow.lightgbm
-import pandas as pd
 from mlflow import MlflowClient
 from mlflow.exceptions import MlflowException
 
@@ -17,8 +14,7 @@ from mlflow.exceptions import MlflowException
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from scripts.promote_model import DEFAULT_TRACKING_URI, PRODUCTION_ALIAS, promote
-from src.data_validation.schema import validate_training_data
-from src.data_versioning.dataset import DataVersionMismatchError, resolve_data_md5
+from src.data_versioning.dataset import DataVersionMismatchError
 from src.models.evaluation_gate import (
     GateThresholds,
     LineageError,
@@ -27,7 +23,9 @@ from src.models.evaluation_gate import (
     decide,
     score_model,
 )
-from src.models.train import CONFIG_PATH, load_config, split_chronological
+from src.models.holdout import load_holdout
+from src.models.onnx_export import load_onnx_version
+from src.models.train import CONFIG_PATH, load_config
 
 STAGING_ALIAS = "staging"
 EXIT_ERROR = 1
@@ -70,6 +68,7 @@ def run_gate(
     Raises:
         LookupError: No version given and nothing holds ``@staging``.
         LineageError: A model cannot be scored fairly on this holdout.
+        MissingOnnxError: A version has no ONNX artifact (a ValueError).
         DataVersionMismatchError: The data file does not match its .dvc pointer.
         MlflowException: The version is missing or the server is unreachable.
     """
@@ -77,7 +76,6 @@ def run_gate(
     model_name = cfg["mlflow"]["registered_model_name"]
     thresholds = GateThresholds(**cfg["evaluation_gate"])
     train_ratio = float(cfg["data"]["train_ratio"])
-    data_path = Path(cfg["data"]["input_path"])
 
     # SQL stores return int versions, HTTP returns str: compare as str.
     aliases = {
@@ -98,9 +96,7 @@ def run_gate(
             "unchanged", None, None, (f"v{candidate_version} is already in production",)
         )
 
-    data_md5 = resolve_data_md5(data_path)
-    df = validate_training_data(pd.read_parquet(data_path))
-    _, holdout = split_chronological(df, train_ratio)
+    holdout, data_md5 = load_holdout(cfg)
     holdout_start = float(holdout["Time"].min())
 
     candidate_params = _run_params(client, model_name, candidate_version)
@@ -114,11 +110,9 @@ def run_gate(
         production_params = _run_params(client, model_name, production_version)
         check_lineage("production", production_params, holdout_start)
 
-    # load_model resolves models:/ through the global URI, not through `client`.
-    mlflow.set_tracking_uri(client.tracking_uri)
-
+    # Score the ONNX files, not the LightGBM models: they are what gets served.
     def score(model_version: str) -> ModelScore:
-        model = mlflow.lightgbm.load_model(f"models:/{model_name}/{model_version}")
+        model = load_onnx_version(client, model_name, model_version)
         return score_model(model_version, model, holdout, thresholds.latency_samples)
 
     candidate = score(candidate_version)

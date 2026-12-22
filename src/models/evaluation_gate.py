@@ -12,7 +12,7 @@ import numpy as np
 import pandas as pd
 from sklearn.metrics import average_precision_score
 
-from src.features.engineer import build_features
+from src.features.core import RAW_COLUMNS, build_feature_matrix
 
 
 class LineageError(RuntimeError):
@@ -90,8 +90,10 @@ def measure_latency_p95_ms(
 ) -> float:
     """Measure p95 latency of feature building plus prediction, one row per call.
 
+    This is the work one /predict request does between validation and the database.
+
     Args:
-        model: Object exposing ``predict_proba``.
+        model: Object exposing ``predict_proba`` on a feature matrix.
         raw_rows: Raw transactions (no ``Class``); reused in a cycle if too few.
         samples: Number of timed calls.
         warmup: Number of untimed calls made first.
@@ -100,11 +102,13 @@ def measure_latency_p95_ms(
     Returns:
         95th percentile latency in milliseconds.
     """
+    raw = raw_rows[list(RAW_COLUMNS)].to_numpy(dtype=np.float64)
     durations_ms: list[float] = []
     for i in range(warmup + samples):
-        row = raw_rows.iloc[[i % len(raw_rows)]]
+        index = i % len(raw)
+        row = raw[index : index + 1]
         start = clock()
-        model.predict_proba(build_features(row))
+        model.predict_proba(build_feature_matrix(row))
         elapsed_ms = (clock() - start) * 1000.0
         if i >= warmup:
             durations_ms.append(elapsed_ms)
@@ -118,14 +122,15 @@ def score_model(
 
     Args:
         version: Registry version, kept for reporting.
-        model: Object exposing ``predict_proba``.
+        model: Object exposing ``predict_proba`` on a feature matrix.
         holdout: Raw transactions including ``Class``.
         samples: Number of timed calls for the latency measurement.
 
     Returns:
         Unrounded PR-AUC and p95 latency.
     """
-    y_prob = model.predict_proba(build_features(holdout))[:, 1]
+    features = build_feature_matrix(holdout[list(RAW_COLUMNS)].to_numpy())
+    y_prob = model.predict_proba(features)[:, 1]
     return ModelScore(
         version=version,
         pr_auc=float(average_precision_score(holdout["Class"], y_prob)),

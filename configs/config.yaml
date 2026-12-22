@@ -32,7 +32,7 @@ evaluation:
 
 evaluation_gate:
   min_pr_auc_gain: 0.0        # candidate must be strictly better than production
-  max_latency_p95_ms: 50.0    # one row: build_features + predict_proba
+  max_latency_p95_ms: 50.0    # one row: build_feature_matrix + ONNX predict
   latency_samples: 200
 
 mlflow:

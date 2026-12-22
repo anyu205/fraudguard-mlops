@@ -1,8 +1,11 @@
+import json
+import subprocess
+import sys
+import tempfile
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
 
-import joblib
 import mlflow
 import mlflow.lightgbm
 import numpy as np
@@ -10,12 +13,15 @@ import pandas as pd
 import pytest
 from fastapi.testclient import TestClient
 from lightgbm import LGBMClassifier
+from sqlalchemy.exc import ProgrammingError
 from sqlalchemy.orm import Session, sessionmaker
 
 import src.serving.database as db_module
-from src.features.engineer import FEATURE_COLUMNS, build_features
+from src.features.engineer import build_features
+from src.models.onnx_export import convert_to_onnx
 from src.serving.app import app
 from src.serving.database import PredictionLog, build_engine, get_db, init_db
+from src.serving.registry import ONNX_ARTIFACT
 from tests.conftest import make_inference_df
 
 
@@ -41,15 +47,7 @@ def _create_dummy_artifact(artifact_path: Path) -> None:
         n_estimators=2, max_depth=2, min_child_samples=2, random_state=42, verbose=-1
     )
     model.fit(X, y)
-    joblib.dump(
-        {
-            "model": model,
-            "feature_columns": list(FEATURE_COLUMNS),
-            "threshold": 0.5,
-            "metrics": {"pr_auc": 1.0},
-        },
-        artifact_path,
-    )
+    artifact_path.write_bytes(convert_to_onnx(model, threshold=0.5))
 
 
 @pytest.fixture
@@ -65,7 +63,7 @@ def serving_context(
     )
     init_db(test_engine)
 
-    model_path = tmp_path / "dummy_model.joblib"
+    model_path = tmp_path / "dummy_model.onnx"
     _create_dummy_artifact(model_path)
 
     monkeypatch.setenv("MODEL_SOURCE", "local")
@@ -185,7 +183,7 @@ def test_predict_returns_503_when_model_missing(
 
     monkeypatch.setenv("MODEL_SOURCE", "local")
     monkeypatch.setenv("DATABASE_URL", db_url)
-    monkeypatch.setenv("MODEL_PATH", str(tmp_path / "nonexistent.joblib"))
+    monkeypatch.setenv("MODEL_PATH", str(tmp_path / "nonexistent.onnx"))
     monkeypatch.setenv("MODEL_VERSION", "v1-missing")
     monkeypatch.setattr(db_module, "engine", test_engine)
     monkeypatch.setattr(db_module, "SessionLocal", testing_session_local)
@@ -217,6 +215,7 @@ def _log_registered_model(
     artifact_root: str,
     *,
     threshold: str | None = None,
+    with_onnx: bool = True,
 ) -> str:
     """Log a tiny LGBMClassifier as a new version of fraudguard-lgbm.
 
@@ -243,6 +242,10 @@ def _log_registered_model(
         info = mlflow.lightgbm.log_model(
             model, name="model", registered_model_name="fraudguard-lgbm"
         )
+        if with_onnx:
+            onnx_path = Path(tempfile.mkdtemp()) / "model.onnx"
+            onnx_path.write_bytes(convert_to_onnx(model, threshold=0.5))
+            mlflow.log_artifact(str(onnx_path), artifact_path=ONNX_ARTIFACT.split("/")[0])
     versions = client.search_model_versions("name='fraudguard-lgbm'")
     assert info.model_uri
     return str(max(int(v.version) for v in versions))
@@ -341,3 +344,93 @@ def test_serving_reloads_new_production_version_on_restart(
 
     with _serving_client(tmp_path, monkeypatch, mlflow_tmp_uri) as (client, _):
         assert client.get("/health").json()["model_version"] == "fraudguard-lgbm:v2@production"
+
+
+def test_serving_degrades_when_production_has_no_onnx(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    mlflow_tmp_uri: str,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A version without the ONNX artifact degrades and says how to fix it."""
+    artifact_root = (tmp_path / "artifacts").as_uri()
+    version = _log_registered_model(mlflow_tmp_uri, artifact_root, with_onnx=False)
+    mlflow.MlflowClient(tracking_uri=mlflow_tmp_uri).set_registered_model_alias(
+        "fraudguard-lgbm", "production", version
+    )
+
+    with _serving_client(tmp_path, monkeypatch, mlflow_tmp_uri) as (client, _):
+        assert client.get("/health").json()["model_loaded"] is False
+        assert client.get("/ready").status_code == 503
+        assert client.get("/live").status_code == 200
+    assert "make onnx" in caplog.text
+
+
+def test_probes_when_model_is_loaded(
+    serving_context: tuple[TestClient, sessionmaker[Session]],
+) -> None:
+    client, _ = serving_context
+
+    assert client.get("/ready").json() == {"status": "ready"}
+    assert client.get("/live").json() == {"status": "alive"}
+
+
+@pytest.mark.parametrize(
+    ("field", "raw_value"),
+    [
+        ("Amount", "NaN"),
+        ("Amount", "Infinity"),
+        ("Time", "-Infinity"),
+        ("V7", "Infinity"),
+        ("V7", "null"),
+    ],
+)
+def test_predict_rejects_non_finite_and_null(
+    serving_context: tuple[TestClient, sessionmaker[Session]],
+    field: str,
+    raw_value: str,
+) -> None:
+    """Pydantic alone enforces what the Pandera inference schema used to check."""
+    client, session_factory = serving_context
+    payload = _valid_payload()
+    payload[field] = "__VALUE__"  # type: ignore[assignment]
+    body = json.dumps(payload).replace('"__VALUE__"', raw_value)
+
+    response = client.post(
+        "/predict", content=body, headers={"content-type": "application/json"}
+    )
+
+    assert response.status_code == 422
+    with session_factory() as db:
+        assert db.query(PredictionLog).count() == 0
+
+
+def test_serving_imports_no_training_packages() -> None:
+    """The serving image does not install them, so importing one would break it."""
+    banned = ["joblib", "lightgbm", "mlflow", "pandas", "pandera", "sklearn", "onnx"]
+    code = (
+        "import sys, src.serving.app; "
+        f"print([name for name in {banned} if name in sys.modules])"
+    )
+
+    result = subprocess.run(
+        [sys.executable, "-c", code], capture_output=True, text=True, check=True
+    )
+
+    assert result.stdout.strip() == "[]"
+
+
+def test_init_db_retries_when_another_process_creates_the_table(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls: list[object] = []
+
+    def create_all(bind: object) -> None:
+        calls.append(bind)
+        if len(calls) == 1:
+            raise ProgrammingError("CREATE TABLE", {}, Exception("already exists"))
+
+    monkeypatch.setattr(db_module.Base.metadata, "create_all", create_all)
+    init_db(build_engine("sqlite://"))
+
+    assert len(calls) == 2

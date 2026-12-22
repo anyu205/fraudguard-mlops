@@ -7,24 +7,18 @@ authors = [
     { name = "anyu205", email = "https://github.com/anyu205" }
 ]
 requires-python = ">=3.11"
+# Only what the serving image installs; everything else lives in a dependency group.
 dependencies = [
     "fastapi>=0.165.0",
-    "joblib>=1.6.0",
-    "kagglehub>=1.0.3",
-    "lightgbm>=4.7.0",
-    "mlflow-skinny==3.18.1",
     "numpy>=2.4.6",
-    "pandas>=3.1.1",
-    "pandera>=0.36.0",
+    "onnxruntime>=1.23.0",
     "psycopg[binary]>=3.3.9",
-    "pyarrow>=26.0.1",
     "pydantic-settings>=2.16.3",
-    "pyyaml>=6.0.4",
-    "rich>=15.0.0",
-    "scikit-learn>=1.9.1",
-    "skops>=0.16",
     "sqlalchemy>=2.1.9",
-    "uvicorn[standard]>=0.54.0",
+    # Not uvicorn[standard]: watchfiles, websockets and PyYAML are unused in serving.
+    "httptools>=0.6.4",
+    "uvicorn>=0.54.0",
+    "uvloop>=0.21.0; sys_platform != 'win32'",
 ]
 
 [project.scripts]
@@ -45,11 +39,27 @@ dev = [
     "pytest-xdist>=3.9.0",
     "ruff>=0.17.6",
 ]
+loadtest = [
+    "locust>=2.48.0",
+]
 orchestration = [
     "prefect>=3.9.8",
 ]
 train = [
+    "joblib>=1.6.0",
+    "kagglehub>=1.0.3",
+    "lightgbm>=4.7.0",
     "matplotlib>=3.10.0",
+    "mlflow-skinny==3.18.1",
+    "onnx>=1.19.0",
+    "onnxmltools>=1.14.0",
+    "pandas>=3.1.1",
+    "pandera>=0.36.0",
+    "pyarrow>=26.0.1",
+    "pyyaml>=6.0.4",
+    "rich>=15.0.0",
+    "scikit-learn>=1.9.1",
+    "skops>=0.16",
 ]
 
 [tool.pytest.ini_options]
@@ -57,4 +67,4 @@ pythonpath = ["."]
 testpaths = ["tests"]
 
 [tool.uv]
-default-groups = ["dev", "train", "data", "orchestration"]
+default-groups = ["dev", "train", "data", "orchestration", "loadtest"]

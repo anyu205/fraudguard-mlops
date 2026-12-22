@@ -6,27 +6,36 @@ COPY --from=ghcr.io/astral-sh/uv:latest /uv /uvx /bin/
 
 WORKDIR /app
 
-ENV UV_COMPILE_BYTECODE=1 \
-    UV_LINK_MODE=copy
+# No bytecode: the .pyc files add about 40 MB; Python compiles in memory at startup.
+ENV UV_LINK_MODE=copy
 
-# Install dependencies first to utilize Docker layer cache
+# Serving dependencies only: training packages live in dependency groups.
+# The project itself is not installed; the runtime stage runs it from ./src.
 COPY pyproject.toml uv.lock ./
 RUN uv sync --frozen --no-default-groups --no-install-project
 
-# Copy source and metedata to install project non-editable
-COPY src ./src
-COPY README.md ./
-RUN uv sync --frozen --no-default-groups --no-editable
+# Cut what inference never loads (test suites, ONNX Runtime's model tooling) and the
+# debug symbols of the native libraries.
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends binutils \
+    && site=/app/.venv/lib/python3.11/site-packages \
+    && find /app/.venv -type d \( -name tests -o -name __pycache__ \) -prune -exec rm -rf {} + \
+    && rm -rf $site/onnxruntime/transformers $site/onnxruntime/tools \
+              $site/onnxruntime/quantization $site/onnxruntime/datasets \
+              $site/numpy/f2py $site/numpy/_core/include \
+              $site/sqlalchemy/dialects/mssql $site/sqlalchemy/dialects/mysql \
+              $site/sqlalchemy/dialects/oracle \
+    && find /app/.venv -type f \( -name "*.pyi" -o -name "*.pyx" -o -name "*.pxd" \
+              -o -name "*.c" -o -name "*.h" \) -delete \
+    && find /app/.venv -type f -name "*.so*" -exec strip --strip-unneeded {} +
 
 # Stage 2: Runtime
 FROM python:3.11-slim AS runtime
 
-RUN apt-get update \
-    && apt-get install -y --no-install-recommends libgomp1 \
-    && rm -rf /var/lib/apt/lists/*
-
 # Create user non-root
-RUN groupadd --system appuser && useradd --system --gid appuser appuser
+# A fixed numeric ID, so Kubernetes can verify runAsNonRoot.
+RUN groupadd --system --gid 10001 appuser \
+    && useradd --system --uid 10001 --gid appuser appuser
 
 WORKDIR /app
 
@@ -36,7 +45,7 @@ COPY --chown=appuser:appuser src ./src
 ENV PATH="/app/.venv/bin:$PATH" \
     PYTHONUNBUFFERED=1
 
-USER appuser
+USER 10001
 
 EXPOSE 8000
 

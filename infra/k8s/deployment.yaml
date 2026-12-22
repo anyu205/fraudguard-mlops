@@ -1,0 +1,79 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: fraudguard-api
+  labels:
+    app: fraudguard-api
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: fraudguard-api
+  strategy:
+    rollingUpdate:
+      maxSurge: 1
+      maxUnavailable: 0
+  template:
+    metadata:
+      labels:
+        app: fraudguard-api
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001  # the user of Dockerfile.serve
+        runAsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: api
+          image: fraudguard-api:latest
+          imagePullPolicy: IfNotPresent  # loaded with `kind load`, never pulled
+          ports:
+            - name: http
+              containerPort: 8000
+          envFrom:
+            - configMapRef:
+                name: fraudguard-api
+            - secretRef:
+                name: fraudguard-api  # DATABASE_URL
+          resources:
+            requests:
+              cpu: 500m  # the autoscaler's 70 % is relative to this
+              memory: 256Mi
+            limits:
+              cpu: "1"
+              memory: 512Mi
+          # The model is loaded once, at startup. A pod that could not load it is
+          # restarted after 150 s, which tries again.
+          startupProbe:
+            httpGet:
+              path: /ready
+              port: http
+            periodSeconds: 5
+            failureThreshold: 30
+          readinessProbe:
+            httpGet:
+              path: /ready
+              port: http
+            periodSeconds: 5
+            timeoutSeconds: 3
+          # /live does not touch the database: a database outage must not restart pods.
+          livenessProbe:
+            httpGet:
+              path: /live
+              port: http
+            periodSeconds: 10
+            timeoutSeconds: 5
+            failureThreshold: 3
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: tmp
+          emptyDir: {}

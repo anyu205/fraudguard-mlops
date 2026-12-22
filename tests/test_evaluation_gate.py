@@ -1,10 +1,10 @@
 from typing import Any
 
 import numpy as np
-import pandas as pd
 import pytest
 from sklearn.metrics import average_precision_score
 
+from src.features.core import FEATURE_COLUMNS
 from src.models.evaluation_gate import (
     GateThresholds,
     LineageError,
@@ -23,8 +23,8 @@ LINEAGE = {"data_md5": "abc", "train_time_max": "100.0"}
 class StubModel:
     """Scores a transaction by its Amount, so tests control the ranking."""
 
-    def predict_proba(self, X: pd.DataFrame) -> np.ndarray:
-        prob = (X["Amount"] / 1000.0).to_numpy()
+    def predict_proba(self, X: np.ndarray) -> np.ndarray:
+        prob = X[:, FEATURE_COLUMNS.index("Amount")] / 1000.0
         return np.column_stack([1.0 - prob, prob])
 
 

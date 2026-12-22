@@ -1,0 +1,6 @@
+# Only needed when the pods should write to the real "fraudguard" database:
+#   docker compose -f docker-compose.yml -f infra/k8s/compose.host-postgres.yml up -d postgres
+services:
+  postgres:
+    ports:
+      - "127.0.0.1:5432:5432"
