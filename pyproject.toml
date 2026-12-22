@@ -43,6 +43,10 @@ dev = [
 loadtest = [
     "locust>=2.48.0",
 ]
+monitoring = [
+    "evidently>=0.7.23",
+    "scipy>=1.15",
+]
 orchestration = [
     "prefect>=3.9.8",
 ]
@@ -68,4 +72,4 @@ pythonpath = ["."]
 testpaths = ["tests"]
 
 [tool.uv]
-default-groups = ["dev", "train", "data", "orchestration", "loadtest"]
+default-groups = ["dev", "train", "data", "orchestration", "loadtest", "monitoring"]
