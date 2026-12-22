@@ -103,8 +103,9 @@ simulate:
 	$(UV) python scripts/simulate_traffic.py --split $(split) --url $(url) --rate $(rate) \
 		$(if $(filter command line,$(origin duration)),--duration $(duration),$(if $(rows),--rows $(rows)))
 
-simulate-drift:
-	$(MAKE) simulate split=data/processed/transactions_drift_v3.parquet
+# Not $(MAKE): GnuWin32's path has spaces.
+simulate-drift: split = data/processed/transactions_drift_v3.parquet
+simulate-drift: simulate
 
 # The monitor runs on the host: it needs the data, DVC and MinIO of this clone.
 # PYTHONUTF8: MLflow prints emoji, which a cp1252 Windows console cannot encode.
