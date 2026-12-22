@@ -114,3 +114,37 @@ def test_fetch_data_version_pulls_only_when_stale(
 def test_fetch_data_version_without_pointer_does_not_pull(tmp_path: Path) -> None:
     with pytest.raises(FileNotFoundError):
         fetch_data_version(tmp_path / "data.parquet")
+
+
+def test_merge_splits_shifts_a_named_split_by_whole_days(tmp_path: Path) -> None:
+    day = 86_400.0
+    first = write_split(tmp_path / "v1.parquet", start=day + 1000.0)  # ends day + 1050
+    drift = write_split(tmp_path / "drift.parquet", start=500.0)
+
+    merged = merge_splits([first, drift], shift_by_days=[drift])
+
+    moved = merged["Time"].iloc[6:].to_numpy()
+    original = pd.read_parquet(drift)["Time"].to_numpy()
+    # Day 1 would still overlap (day + 500), so the smallest shift is 2 days.
+    assert list(moved - original) == [2 * day] * 6
+    assert merged["Time"].is_monotonic_increasing
+
+
+def test_merge_splits_never_shifts_unnamed_splits(tmp_path: Path) -> None:
+    first = write_split(tmp_path / "v1.parquet", start=100.0)
+    second = write_split(tmp_path / "v2.parquet", start=0.0)
+    third = write_split(tmp_path / "v3.parquet", start=200.0)
+
+    with pytest.raises(ValueError, match="overlap"):
+        merge_splits([first, second, third], shift_by_days=[third])
+    with pytest.raises(ValueError, match="Not among"):
+        merge_splits([first], shift_by_days=[second])
+
+
+def test_merge_splits_leaves_a_split_that_already_follows(tmp_path: Path) -> None:
+    first = write_split(tmp_path / "v1.parquet", start=0.0)
+    second = write_split(tmp_path / "v2.parquet", start=100.0)
+
+    merged = merge_splits([first, second], shift_by_days=[second])
+
+    assert merged["Time"].iloc[6] == 100.0

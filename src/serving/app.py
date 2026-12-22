@@ -16,7 +16,8 @@ from src.features.core import RAW_COLUMNS, build_feature_matrix
 from src.serving import metrics
 from src.serving.config import Settings
 from src.serving.database import PredictionLog, get_db, init_db
-from src.serving.model_loader import load_serving_model
+from src.serving.model_loader import LoadedModel, load_serving_model
+from src.serving.refresh import ModelRefresher
 from src.serving.schemas import HealthResponse, PredictionResponse, TransactionRequest
 
 DbSession = Annotated[Session, Depends(get_db)]
@@ -24,19 +25,24 @@ DbSession = Annotated[Session, Depends(get_db)]
 async def lifespan(app: FastAPI):
     settings = Settings()
     init_db()
-    loaded = load_serving_model(settings)
-    if loaded is None:
-        app.state.model = None
-        app.state.threshold = 0.5
-        app.state.model_version = settings.model_version
-    else:
-        app.state.model = loaded.model
-        app.state.threshold = loaded.threshold
-        app.state.model_version = loaded.model_version
-    metrics.set_model(loaded.model_version if loaded else None)
+    # Model, threshold and version live in one immutable object: replacing it is atomic.
+    app.state.serving = load_serving_model(settings)
+    app.state.default_version = settings.model_version
+    metrics.set_model(app.state.serving.model_version if app.state.serving else None)
+    refresher = None
+    if settings.model_refresh_seconds > 0 and settings.model_source == "mlflow":
+        refresher = ModelRefresher(settings, app.state)
+        refresher.start()
     yield
-    app.state.model = None
+    if refresher is not None:
+        refresher.stop()
+    app.state.serving = None
     metrics.mark_process_stopped()
+
+
+def _serving(request: Request) -> LoadedModel | None:
+    """The model being served. Read it once per request: it can be swapped any time."""
+    return getattr(request.app.state, "serving", None)
 
 app = FastAPI(lifespan=lifespan)
 metrics.instrument(app)
@@ -62,8 +68,13 @@ async def invalid_request(request: Request, exc: RequestValidationError) -> JSON
 
 @app.get("/health", response_model=HealthResponse)
 def health(request: Request, db: DbSession) -> HealthResponse:
-    model_loaded = getattr(request.app.state, "model", None) is not None
-    model_version = getattr(request.app.state, "model_version", "unknown")
+    serving = _serving(request)
+    model_loaded = serving is not None
+    model_version = (
+        serving.model_version
+        if serving
+        else getattr(request.app.state, "default_version", "unknown")
+    )
     try:
         db.execute(text("SELECT 1"))
         db_connected = True
@@ -87,7 +98,7 @@ async def live() -> dict[str, str]:
 @app.get("/ready")
 async def ready(request: Request) -> dict[str, str]:
     """Readiness probe: 503 until a model is loaded. It does not touch the database."""
-    if getattr(request.app.state, "model", None) is None:
+    if _serving(request) is None:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="Model not loaded"
         )
@@ -96,17 +107,17 @@ async def ready(request: Request) -> dict[str, str]:
 
 @app.post("/predict", response_model=PredictionResponse)
 def predict(payload: TransactionRequest, request: Request, db: DbSession) -> PredictionResponse:
-    model = getattr(request.app.state, "model", None)
-    if model is None:
+    serving = _serving(request)
+    if serving is None:
         raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="Model not loaded")
-    
-    model_version = getattr(request.app.state, "model_version", "unknown")
+
     start = time.perf_counter()
     raw_dict = payload.model_dump()
     # TransactionRequest has already checked the fields: present, finite, Time/Amount >= 0.
     raw_row = np.array([[raw_dict[column] for column in RAW_COLUMNS]])
-    threshold = float(getattr(request.app.state, "threshold", 0.5))
-    prob = float(model.predict_proba(build_feature_matrix(raw_row))[0, 1])
+    threshold = serving.threshold
+    model_version = serving.model_version
+    prob = float(serving.model.predict_proba(build_feature_matrix(raw_row))[0, 1])
     is_fraud = prob >= threshold
     latency_ms = ((time.perf_counter()) - start) * 1000.0
     

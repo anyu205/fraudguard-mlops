@@ -1,6 +1,7 @@
 """Build the versioned training dataset and identify the version on disk."""
 
 import hashlib
+import math
 import subprocess
 import sys
 from pathlib import Path
@@ -9,32 +10,48 @@ import pandas as pd
 import yaml
 
 from src.data_validation.schema import validate_training_data
+from src.features.core import SECONDS_PER_DAY
 
 
 class DataVersionMismatchError(RuntimeError):
     """The data file on disk is not the version its .dvc pointer describes."""
 
 
-def merge_splits(paths: list[Path]) -> pd.DataFrame:
+def merge_splits(
+    paths: list[Path], shift_by_days: list[Path] | None = None
+) -> pd.DataFrame:
     """Concatenate chronological splits into one training dataset.
 
     Args:
         paths: Parquet files, oldest first.
+        shift_by_days: Splits (also in ``paths``) whose ``Time`` may be moved later by a
+            whole number of days: the smallest one that puts their first row at or after
+            the end of the previous split. Whole days keep the hour of day, so every model
+            feature stays the same. Meant for the drift split, whose drift injection moved
+            ``Time`` back into the previous split's range. Other splits are never changed.
 
     Returns:
         Validated DataFrame in the given order, with index 0..n-1.
 
     Raises:
-        ValueError: ``paths`` is empty, or a split starts before the previous one ends.
+        ValueError: ``paths`` is empty, a split starts before the previous one ends, or
+            ``shift_by_days`` names a file that is not in ``paths``.
     """
     if not paths:
         raise ValueError("At least one split is required")
+    shiftable = set(shift_by_days or ())
+    if shiftable - set(paths):
+        raise ValueError(f"Not among the splits: {sorted(map(str, shiftable - set(paths)))}")
 
     parts: list[pd.DataFrame] = []
     previous_end: float | None = None
     for path in paths:
         part = validate_training_data(pd.read_parquet(path))
         start = float(part["Time"].min())
+        if path in shiftable and previous_end is not None and start < previous_end:
+            days = math.ceil((previous_end - start) / SECONDS_PER_DAY)
+            part = part.assign(Time=part["Time"] + days * SECONDS_PER_DAY)
+            start += days * SECONDS_PER_DAY
         # Equal is allowed: consecutive real splits share their boundary second.
         if previous_end is not None and start < previous_end:
             raise ValueError(

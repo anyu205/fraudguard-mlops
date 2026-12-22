@@ -23,3 +23,6 @@ class Settings(BaseSettings):
     mlflow_tracking_uri: str = "http://localhost:5000"
     mlflow_model_name: str = "fraudguard-lgbm"
     mlflow_model_alias: str = "production"
+    # Seconds between checks for a new version behind the alias (MLflow source only).
+    # 0 turns it off: the model is then loaded once, at startup.
+    model_refresh_seconds: float = 0.0

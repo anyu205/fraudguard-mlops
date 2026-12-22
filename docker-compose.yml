@@ -5,6 +5,9 @@ services:
       POSTGRES_USER: ${POSTGRES_USER:-fraudguard}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-fraudguard}
       POSTGRES_DB: ${POSTGRES_DB:-fraudguard}
+    ports:
+      # Localhost only: the drift monitor (on the host) reads prediction_logs.
+      - "127.0.0.1:5432:5432"
     volumes:
       - postgres_data:/var/lib/postgresql/data
     healthcheck:
@@ -132,6 +135,8 @@ services:
       MLFLOW_MODEL_ALIAS: ${MLFLOW_MODEL_ALIAS:-production}
       MLFLOW_HTTP_REQUEST_TIMEOUT: "5"
       MLFLOW_HTTP_REQUEST_MAX_RETRIES: "0"
+      # Pick up a newly promoted @production version without a restart (0 turns it off).
+      MODEL_REFRESH_SECONDS: ${MODEL_REFRESH_SECONDS:-30}
     ports:
       - "8000:8000"
     volumes:
