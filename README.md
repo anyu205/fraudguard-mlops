@@ -59,13 +59,13 @@ flowchart LR
 
 ```text
 .
-├── .github/workflows/          # GitHub Actions CI/CD pipelines (lint, test, build)
+├── .github/workflows/          # GitHub Actions: lint, test, build/push the serving image
 ├── configs/                    # Hyperparameters, drift thresholds, environment configs
 ├── data/                       # Local data directory (raw/processed gitignored; .dvc tracked)
 ├── infra/
 │   ├── k8s/                    # Kubernetes manifests (Deployment, Service, HPA)
 │   └── monitoring/             # Prometheus config and Grafana dashboard JSON
-├── pipelines/                  # Prefect orchestration flows (training & drift monitoring)
+├── pipelines/                  # Prefect flows (train_pipeline.py; drift monitoring in Week 8)
 ├── scripts/
 │   ├── prepare_data.py         # Chronological data splitting and controlled drift injection
 │   ├── build_dataset.py        # Writes the DVC-tracked dataset from chosen splits
@@ -80,7 +80,7 @@ flowchart LR
 │   └── serving/                # FastAPI app, Pydantic schemas, PostgreSQL logging
 ├── tests/                      # Unit and integration tests (pytest)
 ├── Dockerfile.serve            # Multi-stage serving image (uv + python:3.11-slim, non-root)
-├── docker-compose.yml          # Local multi-service stack (PostgreSQL + FastAPI)
+├── docker-compose.yml          # Local stack (PostgreSQL, MinIO, MLflow, Prefect, FastAPI)
 ├── Makefile                    # Standardized developer & ops commands
 ├── pyproject.toml              # Project metadata and dependencies
 └── uv.lock                     # Locked dependency graph for reproducibility
@@ -123,7 +123,7 @@ data versions); MLflow tracking needs the stack from section 5 to be running.
 uv run python scripts/build_dataset.py --parts data/processed/transactions_v1.parquet data/processed/transactions_v2.parquet
 uv run python -m src.models.train  # Train the tuned LightGBM config & check the PR-AUC floor
 make lint                          # uv run ruff check .
-make test                          # uv run pytest (64 tests)
+make test                          # uv run pytest -n 4 --dist loadfile (71 tests)
 ```
 
 ### 4. Run Inference API & PostgreSQL with Docker Compose
@@ -221,6 +221,40 @@ its own holdout. The v2.0 holdout is harder.
 * The absolute floor `evaluation.min_pr_auc` is `0.70` (it was `0.80` for v1.0); it only
   blocks broken models.
 
+### 7. Training Pipeline & CI/CD (Week 5)
+
+`pipelines/train_pipeline.py` is a Prefect flow over the same functions as the commands above:
+
+```text
+check data version (dvc pull if missing or stale) -> Pandera validation
+  -> train, log and register @staging -> evaluation gate -> promote or reject
+```
+
+```bash
+make up                 # includes the Prefect server, UI on http://localhost:4200
+make pipeline           # or: make pipeline dry=1
+```
+
+Without `make`, run `uv run python -m pipelines.train_pipeline [--config PATH] [--dry-run]`.
+`make pipeline` points at the Prefect server above; the bare command starts a temporary
+local one unless `PREFECT_API_URL` is set.
+
+* The gate judges the version that this run registered, not whatever holds `@staging`.
+* A rejection (by the gate or the PR-AUC floor) is a normal result: the flow completes and
+  exits `0`. Data, training or registry errors fail it.
+* A dry run still trains, registers and moves `@staging`; only the gate changes nothing.
+* Other flows can call it: `train_pipeline(config_path=..., dry_run=...)` returns a
+  `PipelineResult` (status, data MD5, new version, production version, metrics, reasons).
+
+Measured on the v2.0 data with `@production` already at the exp-05 model: the flow registered a
+new version with PR-AUC 0.7708, the gate rejected it as a tie (latency p95 11.2 ms) and
+`@production` did not move.
+
+`.github/workflows/ci.yml` runs Ruff and pytest on pull requests and on pushes to `main`,
+then builds `Dockerfile.serve`. Only pushes to `main` publish the image, as
+`ghcr.io/<owner>/<repo>:<commit sha>` and `:latest`. CI cannot reach the local MinIO, so the
+tests use synthetic data, a SQLite MLflow and a temporary Prefect server.
+
 ---
 
 ## Benchmarks
@@ -243,7 +277,7 @@ its own holdout. The v2.0 holdout is harder.
 - [x] **Week 2 — Inference API & Docker:** FastAPI + Pydantic (`/predict`, `/health`), PostgreSQL prediction logging via SQLAlchemy, multi-stage `Dockerfile.serve`, `docker-compose.yml`, 100-request smoke test, and 9 API tests (`26` total).
 - [x] **Week 3 — Experiment Tracking & Registry:** MinIO + MLflow Tracking Server, Model Registry (`@staging` → `@production` aliases), 5-run tuning sweep, promotion/rollback CLI, dynamic model loading in FastAPI (`39` tests total).
 - [x] **Week 4 — Data Versioning & Evaluation Gate:** DVC remote on MinIO (`v1.0` / `v2.0`), automated Model Evaluation Gate comparing PR-AUC and latency (`64` tests total).
-- [ ] **Week 5 — Orchestration & CI/CD:** End-to-end Prefect training flow, GitHub Actions workflow (`Ruff`, `pytest`, Docker build & push to GHCR).
+- [x] **Week 5 — Orchestration & CI/CD:** End-to-end Prefect training flow and server, GitHub Actions workflow (`Ruff`, `pytest`, Docker build & push to GHCR; ONNX export arrives in Week 6) (`71` tests total).
 - [ ] **Week 6 — ONNX Runtime & Kubernetes:** LightGBM → ONNX conversion, Locust load testing (500 virtual users), local Kubernetes deployment with HPA.
 - [ ] **Week 7 — Observability:** Prometheus metrics instrumentation (`p50`/`p95`/`p99`, HTTP errors, fraud prediction rate) and real-time Grafana dashboard.
 - [ ] **Week 8 — Drift Detection & Continuous Training:** Evidently AI monitoring flow on PostgreSQL logs with automatic retraining when > 30% key features drift.
