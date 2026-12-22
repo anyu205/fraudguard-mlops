@@ -1,6 +1,6 @@
 .PHONY: help pipeline lint test format rfix up down experiments promote \
 	train gate onnx dvc-setup data-push data-pull \
-	loadtest loadtest-up loadtest-down \
+	loadtest loadtest-up loadtest-down simulate \
 	k8s-create k8s-load k8s-metrics k8s-db k8s-deploy k8s-status k8s-loadtest k8s-delete
 .DEFAULT_GOAL := help
 
@@ -30,6 +30,7 @@ help:
 	@echo "  make gate [v=3] [dry=1] - Promote only if better than @production"
 	@echo "  make onnx v=12 - Add the ONNX file to existing version(s)"
 	@echo "  make loadtest-up | loadtest [users=500] | loadtest-down - Load test on :8001"
+	@echo "  make simulate [split=...] [url=...] [rate=20] [duration=60 | rows=1000] - Replay rows"
 	@echo "  make k8s-create | k8s-load | k8s-metrics | k8s-db | k8s-deploy"
 	@echo "  make k8s-status | k8s-loadtest | k8s-delete - Kubernetes on kind"
 	@echo "  make dvc-setup - Store local MinIO keys for DVC"
@@ -88,6 +89,16 @@ loadtest:
 
 loadtest-down:
 	$(LOADTEST_COMPOSE) rm -sfv loadtest-api loadtest-db
+
+# Replays a parquet split against /predict. The default url writes to the real prediction_logs.
+split ?= data/processed/transactions_v2.parquet
+url ?= http://127.0.0.1:8000
+rate ?= 20
+
+# duration and rows are read from the command line only: `duration` has a load-test default.
+simulate:
+	$(UV) python scripts/simulate_traffic.py --split $(split) --url $(url) --rate $(rate) \
+		$(if $(filter command line,$(origin duration)),--duration $(duration),$(if $(rows),--rows $(rows)))
 
 KIND_CLUSTER := fraudguard
 KUBECTL = kubectl --context kind-$(KIND_CLUSTER)
