@@ -12,6 +12,7 @@ from sqlalchemy import (
     String,
     create_engine,
 )
+from sqlalchemy.exc import IntegrityError, ProgrammingError
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column, sessionmaker
 
 from src.serving.config import Settings
@@ -54,8 +55,16 @@ SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
 
 
 def init_db(target_engine: Engine | None = None) -> None:
-    """Create database tables if they do not exist yet."""
-    Base.metadata.create_all(bind=target_engine or engine)
+    """Create database tables if they do not exist yet.
+
+    Several workers or pods can start at once on an empty database. Only one CREATE TABLE
+    wins; the others fail, and their second pass finds the table.
+    """
+    bind = target_engine or engine
+    try:
+        Base.metadata.create_all(bind=bind)
+    except (IntegrityError, ProgrammingError):
+        Base.metadata.create_all(bind=bind)
 
 
 def get_db() -> Iterator[Session]:

@@ -12,7 +12,7 @@ class Settings(BaseSettings):
     )
 
     database_url: str = "sqlite:///./artifacts/fraudguard.db"
-    model_path: Path = Path("artifacts/baseline_lgbm.joblib")
+    model_path: Path = Path("artifacts/baseline_lgbm.onnx")
     model_version: str = "v1.0.0"
 
     model_source: Literal["local", "mlflow"] = "local"

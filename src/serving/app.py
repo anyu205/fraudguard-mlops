@@ -1,15 +1,18 @@
+import math
 import time
 from contextlib import asynccontextmanager
-from typing import Annotated
+from typing import Annotated, Any
 
-import pandas as pd
+import numpy as np
 from fastapi import Depends, FastAPI, HTTPException, Request, status
+from fastapi.encoders import jsonable_encoder
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse
 from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
-from src.data_validation.schema import validate_inference_data
-from src.features.engineer import build_features
+from src.features.core import RAW_COLUMNS, build_feature_matrix
 from src.serving.config import Settings
 from src.serving.database import PredictionLog, get_db, init_db
 from src.serving.model_loader import load_serving_model
@@ -34,6 +37,25 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(lifespan=lifespan)
 
+def _json_safe(value: Any) -> Any:
+    """Replace NaN and infinity, which JSON cannot carry, with their names."""
+    if isinstance(value, float) and not math.isfinite(value):
+        return str(value)
+    if isinstance(value, dict):
+        return {key: _json_safe(item) for key, item in value.items()}
+    if isinstance(value, list):
+        return [_json_safe(item) for item in value]
+    return value
+
+
+@app.exception_handler(RequestValidationError)
+async def invalid_request(request: Request, exc: RequestValidationError) -> JSONResponse:
+    """The usual 422 body; without this, a NaN field would end in a 500."""
+    return JSONResponse(
+        status_code=422, content={"detail": _json_safe(jsonable_encoder(exc.errors()))}
+    )
+
+
 @app.get("/health", response_model=HealthResponse)
 def health(request: Request, db: DbSession) -> HealthResponse:
     model_loaded = getattr(request.app.state, "model", None) is not None
@@ -52,6 +74,22 @@ def health(request: Request, db: DbSession) -> HealthResponse:
         model_version=model_version,
     )
 
+@app.get("/live")
+async def live() -> dict[str, str]:
+    """Liveness probe: the process answers. It does not touch the database."""
+    return {"status": "alive"}
+
+
+@app.get("/ready")
+async def ready(request: Request) -> dict[str, str]:
+    """Readiness probe: 503 until a model is loaded. It does not touch the database."""
+    if getattr(request.app.state, "model", None) is None:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="Model not loaded"
+        )
+    return {"status": "ready"}
+
+
 @app.post("/predict", response_model=PredictionResponse)
 def predict(payload: TransactionRequest, request: Request, db: DbSession) -> PredictionResponse:
     model = getattr(request.app.state, "model", None)
@@ -61,10 +99,10 @@ def predict(payload: TransactionRequest, request: Request, db: DbSession) -> Pre
     model_version = getattr(request.app.state, "model_version", "unknown")
     start = time.perf_counter()
     raw_dict = payload.model_dump()
-    raw_df = pd.DataFrame([raw_dict])
+    # TransactionRequest has already checked the fields: present, finite, Time/Amount >= 0.
+    raw_row = np.array([[raw_dict[column] for column in RAW_COLUMNS]])
     threshold = float(getattr(request.app.state, "threshold", 0.5))
-    feature_df = build_features(validate_inference_data(raw_df))
-    prob = float(model.predict_proba(feature_df)[0,1])
+    prob = float(model.predict_proba(build_feature_matrix(raw_row))[0, 1])
     is_fraud = prob >= threshold
     latency_ms = ((time.perf_counter()) - start) * 1000.0
     

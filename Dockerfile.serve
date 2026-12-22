@@ -9,21 +9,13 @@ WORKDIR /app
 ENV UV_COMPILE_BYTECODE=1 \
     UV_LINK_MODE=copy
 
-# Install dependencies first to utilize Docker layer cache
+# Serving dependencies only: training packages live in dependency groups.
+# The project itself is not installed; the runtime stage runs it from ./src.
 COPY pyproject.toml uv.lock ./
 RUN uv sync --frozen --no-default-groups --no-install-project
 
-# Copy source and metedata to install project non-editable
-COPY src ./src
-COPY README.md ./
-RUN uv sync --frozen --no-default-groups --no-editable
-
 # Stage 2: Runtime
 FROM python:3.11-slim AS runtime
-
-RUN apt-get update \
-    && apt-get install -y --no-install-recommends libgomp1 \
-    && rm -rf /var/lib/apt/lists/*
 
 # Create user non-root
 RUN groupadd --system appuser && useradd --system --gid appuser appuser
