@@ -1,0 +1,41 @@
+# Load-test API and its throwaway database, apart from the real "fraudguard" data.
+# Used together with docker-compose.yml (see `make loadtest-up`).
+services:
+  # Data lives in memory: removing the container removes every row the load test wrote.
+  loadtest-db:
+    image: postgres:16-alpine
+    profiles: ["loadtest"]
+    environment:
+      POSTGRES_USER: loadtest
+      POSTGRES_PASSWORD: loadtest
+      POSTGRES_DB: loadtest
+    tmpfs:
+      - /var/lib/postgresql/data
+    ports:
+      - "127.0.0.1:5433:5432"  # kind pods reach it through host.docker.internal
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U loadtest -d loadtest"]
+      interval: 3s
+      timeout: 3s
+      retries: 10
+
+  loadtest-api:
+    image: ${LOADTEST_IMAGE:-fraudguard-api:latest}
+    profiles: ["loadtest"]
+    depends_on:
+      loadtest-db:
+        condition: service_healthy
+      mlflow:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgresql+psycopg://loadtest:loadtest@loadtest-db:5432/loadtest
+      MODEL_SOURCE: mlflow
+      MLFLOW_TRACKING_URI: http://mlflow:5000
+      MLFLOW_MODEL_NAME: ${MLFLOW_MODEL_NAME:-fraudguard-lgbm}
+      MLFLOW_MODEL_ALIAS: ${MLFLOW_MODEL_ALIAS:-production}
+      # Uvicorn worker processes.
+      WEB_CONCURRENCY: ${LOADTEST_WORKERS:-2}
+    cpus: ${LOADTEST_CPUS:-2.0}
+    mem_limit: ${LOADTEST_MEMORY:-1g}
+    ports:
+      - "127.0.0.1:8001:8000"

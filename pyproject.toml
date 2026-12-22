@@ -45,6 +45,9 @@ dev = [
     "pytest-xdist>=3.9.0",
     "ruff>=0.17.6",
 ]
+loadtest = [
+    "locust>=2.48.0",
+]
 orchestration = [
     "prefect>=3.9.8",
 ]
@@ -57,4 +60,4 @@ pythonpath = ["."]
 testpaths = ["tests"]
 
 [tool.uv]
-default-groups = ["dev", "train", "data", "orchestration"]
+default-groups = ["dev", "train", "data", "orchestration", "loadtest"]
