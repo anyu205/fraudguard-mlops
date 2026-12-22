@@ -408,6 +408,7 @@ def test_predict_rejects_non_finite_and_null(
 def test_serving_imports_no_training_packages() -> None:
     """The serving image does not install them, so importing one would break it."""
     banned = ["joblib", "lightgbm", "mlflow", "pandas", "pandera", "sklearn", "onnx"]
+    banned += ["evidently", "prefect", "scipy"]
     code = (
         "import sys, src.serving.app; "
         f"print([name for name in {banned} if name in sys.modules])"

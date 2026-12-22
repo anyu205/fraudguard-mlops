@@ -44,6 +44,14 @@ MODEL_INFO = Gauge(
     ["model_version"],
     multiprocess_mode="livemax",
 )
+MODEL_RELOADS = Counter(
+    "fraudguard_model_reloads_total",
+    "Attempts to switch to a new model version while serving, by outcome.",
+    ["outcome"],
+)
+for _outcome in ("success", "failure"):
+    MODEL_RELOADS.labels(_outcome)
+_served: str | None = None
 
 
 def instrument(app: FastAPI) -> None:
@@ -55,8 +63,14 @@ def instrument(app: FastAPI) -> None:
 
 def set_model(model_version: str | None) -> None:
     """Publish which model this process serves; None means no model is loaded."""
+    global _served
     MODEL_LOADED.set(0 if model_version is None else 1)
+    # With several workers, values live in files that clear() does not empty: the previous
+    # series has to be set to 0, or it would still read as served.
+    if _served is not None and _served != model_version:
+        MODEL_INFO.labels(_served).set(0)
     MODEL_INFO.clear()
+    _served = model_version
     if model_version is not None:
         MODEL_INFO.labels(model_version).set(1)
 
@@ -65,6 +79,11 @@ def record_prediction(probability: float, is_fraud: bool) -> None:
     """Count one prediction that was returned to a client."""
     PREDICTIONS.labels("fraud" if is_fraud else "not_fraud").inc()
     FRAUD_PROBABILITY.observe(probability)
+
+
+def record_reload(success: bool) -> None:
+    """Count one attempt to switch to another model version."""
+    MODEL_RELOADS.labels("success" if success else "failure").inc()
 
 
 def mark_process_stopped() -> None:

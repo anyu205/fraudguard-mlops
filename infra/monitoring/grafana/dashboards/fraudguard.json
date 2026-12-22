@@ -161,7 +161,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "max by (model_version) (fraudguard_model_info)",
+          "expr": "max by (model_version) (fraudguard_model_info) == 1",
           "legendFormat": "{{model_version}}",
           "instant": true,
           "range": false

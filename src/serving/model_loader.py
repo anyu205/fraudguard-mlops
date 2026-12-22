@@ -8,7 +8,12 @@ from typing import Any
 
 from src.serving.config import Settings
 from src.serving.predictor import THRESHOLD_METADATA_KEY, OnnxModel
-from src.serving.registry import ONNX_ARTIFACT, RegistryModel, fetch_model
+from src.serving.registry import (
+    ONNX_ARTIFACT,
+    RegistryModel,
+    fetch_model,
+    fetch_version,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -57,6 +62,28 @@ def _fetch_with_mlflow(tracking_uri: str, name: str, alias: str) -> RegistryMode
     )
 
 
+def _version_label(settings: Settings, version: str) -> str:
+    return f"{settings.mlflow_model_name}:v{version}@{settings.mlflow_model_alias}"
+
+
+def registry_label(settings: Settings) -> str:
+    """The ``model_version`` a load from the registry would have now, without loading.
+
+    Raises:
+        Exception: The registry is unreachable or the alias is missing.
+    """
+    name = settings.mlflow_model_name
+    alias = settings.mlflow_model_alias
+    uri = settings.mlflow_tracking_uri
+    if uri.startswith(("http://", "https://")):
+        return _version_label(settings, fetch_version(uri, name, alias)["version"])
+
+    from mlflow import MlflowClient
+
+    found = MlflowClient(tracking_uri=uri).get_model_version_by_alias(name, alias)
+    return _version_label(settings, str(found.version))
+
+
 def _load_from_registry(settings: Settings) -> LoadedModel:
     """Resolve the alias in the MLflow Registry and load that version's ONNX file."""
     name = settings.mlflow_model_name
@@ -70,7 +97,7 @@ def _load_from_registry(settings: Settings) -> LoadedModel:
         threshold=float(
             found.run_tags.get(THRESHOLD_METADATA_KEY, DEFAULT_THRESHOLD)
         ),
-        model_version=f"{name}:v{found.version}@{alias}",
+        model_version=_version_label(settings, found.version),
         source="mlflow",
     )
 

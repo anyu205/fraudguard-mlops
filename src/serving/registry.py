@@ -33,6 +33,21 @@ def _get(tracking_uri: str, path: str, **query: str) -> bytes:
         return response.read()
 
 
+def fetch_version(tracking_uri: str, model_name: str, alias: str) -> dict[str, str]:
+    """Return the model version (``version``, ``run_id``, ...) that holds ``alias``.
+
+    Raises:
+        urllib.error.URLError: The server is unreachable or the alias is missing.
+    """
+    body = _get(
+        tracking_uri,
+        "api/2.0/mlflow/registered-models/alias",
+        name=model_name,
+        alias=alias,
+    )
+    return json.loads(body)["model_version"]
+
+
 def fetch_model(tracking_uri: str, model_name: str, alias: str) -> RegistryModel:
     """Download the ONNX model of the version that holds ``alias``.
 
@@ -48,14 +63,7 @@ def fetch_model(tracking_uri: str, model_name: str, alias: str) -> RegistryModel
         urllib.error.URLError: The server is unreachable, or the alias or file is missing.
         ValueError: The server does not proxy the artifacts.
     """
-    found = json.loads(
-        _get(
-            tracking_uri,
-            "api/2.0/mlflow/registered-models/alias",
-            name=model_name,
-            alias=alias,
-        )
-    )["model_version"]
+    found = fetch_version(tracking_uri, model_name, alias)
     run = json.loads(
         _get(tracking_uri, "api/2.0/mlflow/runs/get", run_id=found["run_id"])
     )["run"]
