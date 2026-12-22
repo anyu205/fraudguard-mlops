@@ -1,0 +1,14 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: fraudguard-api
+data:
+  MODEL_SOURCE: mlflow
+  # MLflow runs in Docker Compose on the host; its --allowed-hosts list admits this name.
+  MLFLOW_TRACKING_URI: http://host.docker.internal:5000
+  MLFLOW_MODEL_NAME: fraudguard-lgbm
+  MLFLOW_MODEL_ALIAS: production
+  # One worker per pod: scaling is the autoscaler's job.
+  WEB_CONCURRENCY: "1"
+  # 4 pods x 10 connections stays well below the Postgres default of 100.
+  DB_POOL_SIZE: "10"

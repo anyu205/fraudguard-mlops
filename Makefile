@@ -1,6 +1,7 @@
 .PHONY: help pipeline lint test format rfix up down experiments promote \
 	train gate onnx dvc-setup data-push data-pull \
-	loadtest loadtest-up loadtest-down
+	loadtest loadtest-up loadtest-down \
+	k8s-create k8s-load k8s-metrics k8s-db k8s-deploy k8s-status k8s-loadtest k8s-delete
 .DEFAULT_GOAL := help
 
 UV := uv run
@@ -29,6 +30,8 @@ help:
 	@echo "  make gate [v=3] [dry=1] - Promote only if better than @production"
 	@echo "  make onnx v=12 - Add the ONNX file to existing version(s)"
 	@echo "  make loadtest-up | loadtest [users=500] | loadtest-down - Load test on :8001"
+	@echo "  make k8s-create | k8s-load | k8s-metrics | k8s-db | k8s-deploy"
+	@echo "  make k8s-status | k8s-loadtest | k8s-delete - Kubernetes on kind"
 	@echo "  make dvc-setup - Store local MinIO keys for DVC"
 	@echo "  make data-push | data-pull - Sync the dataset with MinIO"
 	@echo "  make pipeline [dry=1] - Prefect flow: data, train, register, gate"
@@ -73,7 +76,8 @@ onnx:
 LOADTEST_COMPOSE = $(COMPOSE) -f docker-compose.yml -f docker-compose.loadtest.yml --profile loadtest
 users ?= 500
 duration ?= 60s
-host ?= http://localhost:8001
+# 127.0.0.1, not localhost: on Windows localhost tries IPv6 first, adding 2 s per connection.
+host ?= http://127.0.0.1:8001
 
 loadtest-up:
 	$(LOADTEST_COMPOSE) up -d --build --wait --no-deps loadtest-db
@@ -84,6 +88,46 @@ loadtest:
 
 loadtest-down:
 	$(LOADTEST_COMPOSE) rm -sfv loadtest-api loadtest-db
+
+KIND_CLUSTER := fraudguard
+KUBECTL = kubectl --context kind-$(KIND_CLUSTER)
+METRICS_SERVER_URL = https://github.com/kubernetes-sigs/metrics-server/releases/download/v0.8.0/components.yaml
+# Default: the throwaway database of the load test (`make k8s-db`), not the real one.
+K8S_DATABASE_URL ?= postgresql+psycopg://loadtest:loadtest@host.docker.internal:5433/loadtest
+
+k8s-create:
+	kind create cluster --config infra/k8s/kind-cluster.yaml
+
+# Without provenance attestations, which `kind load` can fail on with the containerd store.
+k8s-load:
+	docker build --provenance=false -f Dockerfile.serve -t fraudguard-api:latest .
+	kind load docker-image fraudguard-api:latest --name $(KIND_CLUSTER)
+
+# kind's kubelets have self-signed certificates, hence the patch.
+k8s-metrics:
+	$(KUBECTL) apply -f $(METRICS_SERVER_URL)
+	$(KUBECTL) patch deployment metrics-server -n kube-system --type=json --patch-file infra/k8s/metrics-server-patch.json
+	$(KUBECTL) rollout status deployment/metrics-server -n kube-system --timeout=180s
+
+k8s-db:
+	$(LOADTEST_COMPOSE) up -d --wait --no-deps loadtest-db
+
+k8s-deploy:
+	$(KUBECTL) create secret generic fraudguard-api --from-literal=DATABASE_URL=$(K8S_DATABASE_URL) --dry-run=client -o yaml | $(KUBECTL) apply -f -
+	$(KUBECTL) apply -k infra/k8s
+	$(KUBECTL) rollout restart deployment/fraudguard-api
+	$(KUBECTL) rollout status deployment/fraudguard-api --timeout=300s
+
+k8s-status:
+	$(KUBECTL) get pods,hpa,service
+	$(KUBECTL) top pods
+
+k8s-loadtest: duration = 5m
+k8s-loadtest: host = http://127.0.0.1:8080
+k8s-loadtest: loadtest
+
+k8s-delete:
+	kind delete cluster --name $(KIND_CLUSTER)
 
 dvc-setup:
 	$(UV) dvc remote modify --local minio access_key_id $(MINIO_ROOT_USER)

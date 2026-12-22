@@ -1,0 +1,9 @@
+# `kubectl apply -k infra/k8s`. The Secret "fraudguard-api" is not here on purpose:
+# `make k8s-deploy` creates it from K8S_DATABASE_URL, so no password is committed.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - configmap.yaml
+  - deployment.yaml
+  - service.yaml
+  - hpa.yaml
