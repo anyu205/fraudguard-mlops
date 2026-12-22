@@ -1,5 +1,6 @@
 .PHONY: help pipeline lint test format rfix up down experiments promote \
 	train gate onnx dvc-setup data-push data-pull \
+	monitor monitor-serve simulate-drift \
 	loadtest loadtest-up loadtest-down simulate \
 	k8s-create k8s-load k8s-metrics k8s-db k8s-deploy k8s-status k8s-loadtest k8s-delete
 .DEFAULT_GOAL := help
@@ -31,6 +32,8 @@ help:
 	@echo "  make onnx v=12 - Add the ONNX file to existing version(s)"
 	@echo "  make loadtest-up | loadtest [users=500] | loadtest-down - Load test on :8001"
 	@echo "  make simulate [split=...] [url=...] [rate=20] [duration=60 | rows=1000] - Replay rows"
+	@echo "  make simulate-drift [rows=1000] - Replay the drift split against the API"
+	@echo "  make monitor | monitor-serve [interval=120] - Check drift once | on a schedule"
 	@echo "  make k8s-create | k8s-load | k8s-metrics | k8s-db | k8s-deploy"
 	@echo "  make k8s-status | k8s-loadtest | k8s-delete - Kubernetes on kind"
 	@echo "  make dvc-setup - Store local MinIO keys for DVC"
@@ -99,6 +102,21 @@ rate ?= 20
 simulate:
 	$(UV) python scripts/simulate_traffic.py --split $(split) --url $(url) --rate $(rate) \
 		$(if $(filter command line,$(origin duration)),--duration $(duration),$(if $(rows),--rows $(rows)))
+
+simulate-drift:
+	$(MAKE) simulate split=data/processed/transactions_drift_v3.parquet
+
+# The monitor runs on the host: it needs the data, DVC and MinIO of this clone.
+# PYTHONUTF8: MLflow prints emoji, which a cp1252 Windows console cannot encode.
+monitor monitor-serve: export PREFECT_API_URL := $(PREFECT_API_URL)
+monitor monitor-serve: export PYTHONUTF8 := 1
+monitor monitor-serve: export PYTHONPATH := .
+
+monitor:
+	$(UV) python -m pipelines.monitor_pipeline
+
+monitor-serve:
+	$(UV) python -m pipelines.monitor_pipeline --serve $(if $(interval),--interval $(interval))
 
 KIND_CLUSTER := fraudguard
 KUBECTL = kubectl --context kind-$(KIND_CLUSTER)

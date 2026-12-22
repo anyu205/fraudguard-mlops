@@ -40,3 +40,29 @@ mlflow:
   tracking_uri: "http://localhost:5000"
   experiment_name: "fraudguard-baseline"
   registered_model_name: "fraudguard-lgbm"
+
+# Week 8: the monitor flow (pipelines/monitor_pipeline.py).
+drift:
+  reference_path: "data/processed/transactions_v1.parquet"
+  # What the retraining trains on: these splits, then the new batch. Its labels come from the
+  # file here; in production they arrive days or weeks after the traffic.
+  base_parts:
+    - "data/processed/transactions_v1.parquet"
+    - "data/processed/transactions_v2.parquet"
+  new_batch_path: "data/processed/transactions_drift_v3.parquet"
+  # Rule, fixed before any run: the 10 features with the highest gain in the production model
+  # (exp-05) plus Amount and the columns derived from Amount and Time.
+  key_features:
+    [V14, V17, V10, V4, V12, V3, Amount, V8, V26, V19, amount_log, hour_sin, hour_cos, is_night]
+  window: 1000                 # latest predictions compared with the reference
+  share_threshold: 0.30        # drift if more than this share of the key features drifted
+  # Per feature: threshold = this quantile of the distances of 1,000-row windows of the
+  # reference itself, never below min_distance (see src/monitoring/drift.py).
+  null_quantile: 0.95
+  min_distance: 0.1
+  # Half of the new batch is trained on, the other half is the gate's holdout.
+  retrain_train_ratio: 0.9
+  interval_seconds: 120
+  # The Compose database, published on localhost. MONITOR_DATABASE_URL overrides it.
+  database_url: "postgresql+psycopg://fraudguard:fraudguard@127.0.0.1:5432/fraudguard"
+  report_dir: "artifacts/drift_reports"
