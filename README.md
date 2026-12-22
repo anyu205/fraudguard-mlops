@@ -70,6 +70,7 @@ flowchart LR
 ├── scripts/
 │   ├── prepare_data.py         # Chronological data splitting and controlled drift injection
 │   ├── build_dataset.py        # Writes the DVC-tracked dataset from chosen splits
+│   ├── simulate_traffic.py     # Replays a parquet split against /predict
 │   ├── evaluate_gate.py        # Promotes a candidate only if it beats production
 │   ├── export_onnx.py          # Adds the ONNX file to already registered versions
 │   ├── promote_model.py        # Manual promotion and rollback
@@ -82,7 +83,7 @@ flowchart LR
 │   └── serving/                # FastAPI app, Pydantic schemas, PostgreSQL logging
 ├── tests/                      # Unit and integration tests (pytest)
 ├── Dockerfile.serve            # Multi-stage serving image (uv + python:3.11-slim, non-root)
-├── docker-compose.yml          # Local stack (PostgreSQL, MinIO, MLflow, Prefect, FastAPI)
+├── docker-compose.yml          # Local stack (PostgreSQL, MinIO, MLflow, Prefect, FastAPI, Prometheus, Grafana)
 ├── docker-compose.loadtest.yml # Separate API and in-memory database for load tests
 ├── Makefile                    # Standardized developer & ops commands
 ├── pyproject.toml              # Project metadata and dependencies
@@ -127,7 +128,7 @@ data versions); MLflow tracking needs the stack from section 5 to be running.
 uv run python scripts/build_dataset.py --parts data/processed/transactions_v1.parquet data/processed/transactions_v2.parquet
 uv run python -m src.models.train  # Train the tuned LightGBM config & check the PR-AUC floor
 make lint                          # uv run ruff check .
-make test                          # uv run pytest -n 4 --dist loadfile (101 tests)
+make test                          # uv run pytest -n 4 --dist loadfile (116 tests)
 ```
 
 ### 4. Run Inference API & PostgreSQL with Docker Compose
@@ -362,6 +363,53 @@ make k8s-delete
 * A database outage does not restart running pods (liveness uses `/live`), but a pod that
   *starts* during one exits and is retried by Kubernetes.
 
+### 11. Monitoring (Week 7)
+
+`make up` also starts Prometheus and Grafana. Both listen on `127.0.0.1` only.
+
+| Service | URL | Notes |
+| :--- | :--- | :--- |
+| API metrics | <http://127.0.0.1:8000/metrics> | Scraped every 5 s |
+| Prometheus | <http://127.0.0.1:9090> | Alert rules on `/alerts` |
+| Grafana | <http://127.0.0.1:3000> | Dashboard "FraudGuard API" is the home page; default `admin` / `admin` |
+
+Set `GRAFANA_ADMIN_USER` / `GRAFANA_ADMIN_PASSWORD` before the first start to change the login
+(Grafana keeps it in its volume afterwards).
+
+* **Metrics.** `http_requests_total` (by handler and status class) and
+  `http_request_duration_seconds` (buckets dense around 30 ms) come from
+  `prometheus-fastapi-instrumentator`; `/health`, `/live`, `/ready` and `/metrics` are not
+  counted. The API adds `fraudguard_predictions_total{decision}`,
+  `fraudguard_fraud_probability`, `fraudguard_model_loaded` and `fraudguard_model_info`.
+* **Several workers.** In the image, uvicorn workers share their values through files in
+  `/tmp/prometheus`, emptied at every start, so one scrape returns the totals of the container.
+  Counters start at zero again when the container restarts.
+* **Alerts** (`infra/monitoring/alerts.yml`): API down, no model loaded, more than 1 % 5xx,
+  p95 of `/predict` above 30 ms. They are only shown in Prometheus: there is no Alertmanager.
+* The Kubernetes pods expose `/metrics`, but nothing scrapes them yet.
+* After editing the dashboard JSON, run `docker compose restart grafana`.
+
+```bash
+make simulate                                  # first 1,000 rows of transactions_v2, 20 req/s
+make simulate duration=60 rate=40              # for 60 s
+make simulate split=data/processed/transactions_drift_v3.parquet url=http://127.0.0.1:8001
+```
+
+Without `make`: `uv run python scripts/simulate_traffic.py --help`. Rows are sent in file
+order without `Class`; `--invalid-every N` adds requests the API rejects, to show 4xx.
+**Every accepted row is written to the target's `prediction_logs`**, which drift monitoring will
+read. To try things without touching it, run `make loadtest-up` and use port 8001 (Prometheus
+scrapes only the API on port 8000).
+
+Measured on the laptop of section 9, against the load-test API (2 workers, 2 CPUs, read-only
+root filesystem, Prometheus temporarily pointed at it), 90 s at 40 req/s from
+`transactions_v2` with `--invalid-every 40`:
+
+* 3,690 requests: 3,600 scored, 90 rejected with 422, no 5xx.
+* Prometheus, the simulator and the database agree: 3,600 predictions, 3 flagged as fraud.
+* Every dashboard panel returned data; `/predict` in the API: p50 about 3.5 ms, p95 about
+  5 ms, p99 about 6 ms. This is a light load, not the 500-user test of section 9.
+
 ---
 
 ## Benchmarks
@@ -387,5 +435,5 @@ make k8s-delete
 - [x] **Week 4 — Data Versioning & Evaluation Gate:** DVC remote on MinIO (`v1.0` / `v2.0`), automated Model Evaluation Gate comparing PR-AUC and latency (`64` tests total).
 - [x] **Week 5 — Orchestration & CI/CD:** End-to-end Prefect training flow and server, GitHub Actions workflow (`Ruff`, `pytest`, Docker build & push to GHCR; ONNX export arrives in Week 6) (`71` tests total).
 - [x] **Week 6 — ONNX Runtime & Kubernetes:** LightGBM → ONNX conversion, Locust load testing (500 virtual users), local Kubernetes deployment with HPA. 398 MB image, HPA verified on kind (2 → 4 pods); the p95 < 30 ms target is not met (`101` tests total).
-- [ ] **Week 7 — Observability:** Prometheus metrics instrumentation (`p50`/`p95`/`p99`, HTTP errors, fraud prediction rate) and real-time Grafana dashboard.
+- [x] **Week 7 — Observability:** Prometheus metrics (`p50`/`p95`/`p99`, HTTP errors, fraud prediction rate), alert rules, provisioned Grafana dashboard and a traffic simulator (`116` tests total).
 - [ ] **Week 8 — Drift Detection & Continuous Training:** Evidently AI monitoring flow on PostgreSQL logs with automatic retraining when > 30% key features drift.

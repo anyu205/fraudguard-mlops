@@ -13,6 +13,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from src.features.core import RAW_COLUMNS, build_feature_matrix
+from src.serving import metrics
 from src.serving.config import Settings
 from src.serving.database import PredictionLog, get_db, init_db
 from src.serving.model_loader import load_serving_model
@@ -32,10 +33,13 @@ async def lifespan(app: FastAPI):
         app.state.model = loaded.model
         app.state.threshold = loaded.threshold
         app.state.model_version = loaded.model_version
+    metrics.set_model(loaded.model_version if loaded else None)
     yield
     app.state.model = None
+    metrics.mark_process_stopped()
 
 app = FastAPI(lifespan=lifespan)
+metrics.instrument(app)
 
 def _json_safe(value: Any) -> Any:
     """Replace NaN and infinity, which JSON cannot carry, with their names."""
@@ -116,6 +120,7 @@ def predict(payload: TransactionRequest, request: Request, db: DbSession) -> Pre
     )
     db.add(log_entry)
     db.commit()
+    metrics.record_prediction(prob, is_fraud)
 
     return PredictionResponse(
         is_fraud=is_fraud,

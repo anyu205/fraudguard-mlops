@@ -1,0 +1,40 @@
+# Shown on http://localhost:9090/alerts. No Alertmanager: nothing is sent anywhere.
+groups:
+  - name: fraudguard-api
+    rules:
+      - alert: ApiDown
+        expr: up{job="fraudguard-api"} == 0
+        for: 30s
+        labels:
+          severity: critical
+        annotations:
+          summary: Prometheus cannot scrape the API.
+
+      - alert: NoModelLoaded
+        expr: fraudguard_model_loaded == 0
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: The API is up without a model, so /predict answers 503.
+
+      - alert: HighServerErrorRate
+        expr: >-
+          sum(rate(http_requests_total{status="5xx"}[5m]))
+          / sum(rate(http_requests_total[5m])) > 0.01
+        for: 2m
+        labels:
+          severity: warning
+        annotations:
+          summary: More than 1 % of requests fail with a 5xx.
+
+      - alert: PredictLatencyAboveTarget
+        expr: >-
+          histogram_quantile(0.95,
+          sum by (le) (rate(http_request_duration_seconds_bucket{handler="/predict"}[5m])))
+          > 0.03
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: p95 latency of /predict is above the 30 ms target.
