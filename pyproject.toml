@@ -15,7 +15,10 @@ dependencies = [
     "psycopg[binary]>=3.3.9",
     "pydantic-settings>=2.16.3",
     "sqlalchemy>=2.1.9",
-    "uvicorn[standard]>=0.54.0",
+    # Not uvicorn[standard]: watchfiles, websockets and PyYAML are unused in serving.
+    "httptools>=0.6.4",
+    "uvicorn>=0.54.0",
+    "uvloop>=0.21.0; sys_platform != 'win32'",
 ]
 
 [project.scripts]
