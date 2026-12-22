@@ -3,6 +3,9 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 import pytest
+import yaml
+
+GATE_MODEL_NAME = "gate-model"
 
 
 def make_inference_df(n_rows: int = 6) -> pd.DataFrame:
@@ -42,3 +45,42 @@ def mlflow_tmp_uri(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> str:
     """Return a throwaway SQLite MLflow tracking URI isolated from any real server."""
     monkeypatch.delenv("MLFLOW_TRACKING_URI", raising=False)
     return f"sqlite:///{(tmp_path / 'mlflow.db').as_posix()}"
+
+
+@pytest.fixture
+def gate_config(tmp_path: Path, mlflow_tmp_uri: str) -> Path:
+    """Write a separable dataset and a config with a very loose latency limit."""
+    df = make_inference_df(n_rows=80)
+    df["Class"] = 0
+    df.loc[[5, 15, 25, 35, 45, 55, 62, 68, 74, 78], "Class"] = 1
+    df["V1"] = df["Class"].map({0: -1.0, 1: 6.0})
+    data_path = tmp_path / "transactions.parquet"
+    df.to_parquet(data_path, index=False)
+
+    cfg = {
+        "data": {
+            "input_path": str(data_path),
+            "output_path": str(tmp_path / "model.joblib"),
+            "train_ratio": 0.7,
+        },
+        "model": {
+            "type": "lightgbm",
+            "params": {"n_estimators": 5, "min_child_samples": 2, "verbose": -1},
+        },
+        "evaluation": {"min_pr_auc": 0.5, "threshold": 0.5},
+        "evaluation_gate": {
+            "min_pr_auc_gain": 0.0,
+            "max_latency_p95_ms": 10_000.0,
+            "latency_samples": 3,
+        },
+        "mlflow": {
+            "enabled": True,
+            "tracking_uri": mlflow_tmp_uri,
+            "experiment_name": "gate-tests",
+            "registered_model_name": GATE_MODEL_NAME,
+            "artifact_location": (tmp_path / "artifacts").as_uri(),
+        },
+    }
+    cfg_path = tmp_path / "config.yaml"
+    cfg_path.write_text(yaml.safe_dump(cfg), encoding="utf-8")
+    return cfg_path

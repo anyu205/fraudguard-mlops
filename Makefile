@@ -1,4 +1,4 @@
-.PHONY: help lint test format rfix up down experiments promote \
+.PHONY: help pipeline lint test format rfix up down experiments promote \
 	train gate dvc-setup data-push data-pull
 .DEFAULT_GOAL := help
 
@@ -10,6 +10,9 @@ COMPOSE ?= docker compose
 PROMOTE_ARGS := $(if $(v),--version $(v),$(if $(best),--best,$(if $(rollback),--rollback)))
 # make gate [v=3] [dry=1]
 GATE_ARGS := $(if $(v),--version $(v)) $(if $(dry),--dry-run)
+# make pipeline [dry=1]
+PIPELINE_ARGS := $(if $(dry),--dry-run)
+PREFECT_API_URL ?= http://localhost:4200/api
 MINIO_ROOT_USER ?= minioadmin
 MINIO_ROOT_PASSWORD ?= minioadmin
 
@@ -25,12 +28,13 @@ help:
 	@echo "  make gate [v=3] [dry=1] - Promote only if better than @production"
 	@echo "  make dvc-setup - Store local MinIO keys for DVC"
 	@echo "  make data-push | data-pull - Sync the dataset with MinIO"
+	@echo "  make pipeline [dry=1] - Prefect flow: data, train, register, gate"
 
 lint:
 	$(UV) ruff check .
 
 test:
-	$(UV) pytest
+	$(UV) pytest -n 4 --dist loadfile
 
 format:
 	$(UV) ruff format $(path)
@@ -61,6 +65,10 @@ gate:
 dvc-setup:
 	$(UV) dvc remote modify --local minio access_key_id $(MINIO_ROOT_USER)
 	$(UV) dvc remote modify --local minio secret_access_key $(MINIO_ROOT_PASSWORD)
+
+pipeline: export PREFECT_API_URL := $(PREFECT_API_URL)
+pipeline:
+	$(UV) python -m pipelines.train_pipeline $(PIPELINE_ARGS)
 
 data-push:
 	$(UV) dvc push
