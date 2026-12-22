@@ -3,6 +3,7 @@ import sys
 import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -40,6 +41,48 @@ from src.features.engineer import FEATURE_COLUMNS, build_features
 from src.models.tracking import log_training_run
 
 CONFIG_PATH = Path("configs/config.yaml")
+
+
+@dataclass(frozen=True)
+class TrainingResult:
+    """Metrics of one training run and where MLflow recorded it.
+
+    ``run_id`` is None when tracking is off; ``model_version`` is also None when
+    the run failed the PR-AUC floor and was therefore not registered.
+    """
+
+    metrics: dict[str, float]
+    run_id: str | None
+    model_version: str | None
+
+
+class QualityFloorError(ValueError):
+    """The model is below ``evaluation.min_pr_auc``; ``result`` describes the run."""
+
+    def __init__(self, message: str, result: TrainingResult) -> None:
+        super().__init__(message)
+        self.result = result
+
+
+def resolve_tracking_uri(mlflow_cfg: dict[str, Any]) -> str:
+    """Return the MLflow tracking URI: the environment wins over the config.
+
+    Args:
+        mlflow_cfg: The ``mlflow`` section of the config.
+
+    Returns:
+        The tracking URI.
+
+    Raises:
+        ValueError: Neither source names a tracking URI.
+    """
+    tracking_uri = os.getenv("MLFLOW_TRACKING_URI") or mlflow_cfg.get("tracking_uri")
+    if not tracking_uri:
+        raise ValueError(
+            "MLflow is enabled but no tracking URI is set; "
+            "set MLFLOW_TRACKING_URI or mlflow.tracking_uri in the config"
+        )
+    return str(tracking_uri)
 
 
 def load_config(config_path: Path = CONFIG_PATH) -> dict[str, Any]:
@@ -291,14 +334,14 @@ def _render_evaluation_panel(
     console.print(Panel(summary, title="Validation Summary", expand=False))
 
 
-def run_training(
+def train_and_log(
     config_path: Path = CONFIG_PATH,
     *,
     param_overrides: dict[str, Any] | None = None,
     max_scale_pos_weight: float | None = None,
     run_name: str | None = None,
     enable_mlflow: bool | None = None,
-) -> dict[str, float]:
+) -> TrainingResult:
     """Run validation, chronological split, LightGBM training, evaluation, and saving.
 
     Args:
@@ -309,11 +352,12 @@ def run_training(
         enable_mlflow: Force MLflow tracking on/off; None follows the config file.
 
     Returns:
-        Dictionary of validation evaluation metrics.
+        Validation metrics plus the MLflow run and registered version.
 
     Raises:
-        ValueError: If the model type is unsupported, tracking is enabled without a
-            tracking URI, or the PR-AUC evaluation gate fails (after the run is logged).
+        ValueError: If the model type is unsupported or tracking is enabled without a
+            tracking URI.
+        QualityFloorError: The PR-AUC floor fails (raised after the run is logged).
         DataVersionMismatchError: If the data file does not match its .dvc pointer.
     """
     console = Console()
@@ -394,13 +438,9 @@ def run_training(
     gate_passed = metrics["pr_auc"] >= min_pr_auc
     _render_evaluation_panel(console, metrics, min_pr_auc, output_path)
 
+    run_info: dict[str, str | None] = {"run_id": None, "model_version": None}
     if mlflow_enabled:
-        tracking_uri = os.getenv("MLFLOW_TRACKING_URI") or mlflow_cfg.get("tracking_uri")
-        if not tracking_uri:
-            raise ValueError(
-                "MLflow is enabled but no tracking URI is set; "
-                "set MLFLOW_TRACKING_URI or mlflow.tracking_uri in the config"
-            )
+        tracking_uri = resolve_tracking_uri(mlflow_cfg)
         run_info = log_training_run(
             tracking_uri=tracking_uri,
             experiment_name=mlflow_cfg["experiment_name"],
@@ -430,9 +470,15 @@ def run_training(
             f"(registered version: {run_info['model_version']})"
         )
 
+    result = TrainingResult(
+        metrics=metrics,
+        run_id=run_info["run_id"],
+        model_version=run_info["model_version"],
+    )
     if not gate_passed:
-        raise ValueError(
-            f"PR_AUC is lower than minimum threshold, current is {metrics['pr_auc']}"
+        raise QualityFloorError(
+            f"PR_AUC is lower than minimum threshold, current is {metrics['pr_auc']}",
+            result,
         )
 
     output_path.parent.mkdir(parents=True, exist_ok=True)
@@ -446,7 +492,25 @@ def run_training(
 
     joblib.dump(artifact, output_path)
 
-    return metrics
+    return result
+
+
+def run_training(
+    config_path: Path = CONFIG_PATH,
+    *,
+    param_overrides: dict[str, Any] | None = None,
+    max_scale_pos_weight: float | None = None,
+    run_name: str | None = None,
+    enable_mlflow: bool | None = None,
+) -> dict[str, float]:
+    """Train like :func:`train_and_log` but return only the validation metrics."""
+    return train_and_log(
+        config_path,
+        param_overrides=param_overrides,
+        max_scale_pos_weight=max_scale_pos_weight,
+        run_name=run_name,
+        enable_mlflow=enable_mlflow,
+    ).metrics
 
 
 if __name__ == "__main__":

@@ -1,6 +1,8 @@
 """Build the versioned training dataset and identify the version on disk."""
 
 import hashlib
+import subprocess
+import sys
 from pathlib import Path
 
 import pandas as pd
@@ -70,3 +72,32 @@ def resolve_data_md5(data_path: Path) -> str:
                 "the data)"
             )
     return actual
+
+
+def fetch_data_version(data_path: Path) -> str:
+    """Return the data MD5, running ``dvc pull`` first if the file is missing or stale.
+
+    ``dvc pull`` is run without ``--force``, so it refuses to overwrite local
+    changes that are not in the DVC cache.
+
+    Args:
+        data_path: Data file; its pointer, if any, is ``<data_path>.dvc``.
+
+    Returns:
+        MD5 hex digest of the file's bytes.
+
+    Raises:
+        FileNotFoundError: The file is missing and has no pointer to pull from.
+        subprocess.CalledProcessError: ``dvc pull`` failed.
+        DataVersionMismatchError: The file still differs from its pointer.
+    """
+    pointer_path = data_path.with_name(data_path.name + ".dvc")
+    try:
+        return resolve_data_md5(data_path)
+    except (FileNotFoundError, DataVersionMismatchError):
+        if not pointer_path.exists():
+            raise
+    subprocess.run(
+        [sys.executable, "-m", "dvc", "pull", str(pointer_path)], check=True
+    )
+    return resolve_data_md5(data_path)
