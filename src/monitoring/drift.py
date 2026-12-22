@@ -9,7 +9,9 @@ therefore calibrated: it is the ``null_quantile`` of the distances of consecutiv
 the reference itself, and never below ``min_distance``. Only the reference is used for this.
 """
 
+import os
 from collections.abc import Sequence
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 
 import numpy as np
@@ -118,14 +120,18 @@ def calibrate_thresholds(
             f"The reference has {len(reference)} rows, fewer than the window of "
             f"{settings.window}"
         )
-    thresholds = {}
-    for name in settings.key_features:
+
+    def threshold(name: str) -> float:
         values = reference[name].to_numpy()
         null = [_distance(values, values[s : s + settings.window]) for s in starts]
-        thresholds[name] = max(
+        return max(
             settings.min_distance, float(np.quantile(null, settings.null_quantile))
         )
-    return thresholds
+
+    # Sorting releases the GIL, so features are calibrated side by side.
+    with ThreadPoolExecutor(max_workers=min(8, os.cpu_count() or 1)) as pool:
+        values = pool.map(threshold, settings.key_features)
+        return dict(zip(settings.key_features, values, strict=True))
 
 
 def detect_drift(
