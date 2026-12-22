@@ -121,7 +121,7 @@ services:
       postgres:
         condition: service_healthy
       mlflow:
-        condition: service_started
+        condition: service_healthy
     environment:
       DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-fraudguard}:${POSTGRES_PASSWORD:-fraudguard}@postgres:5432/${POSTGRES_DB:-fraudguard}
       MODEL_PATH: /app/artifacts/baseline_lgbm.joblib
