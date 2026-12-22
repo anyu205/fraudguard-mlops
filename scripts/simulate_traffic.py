@@ -209,7 +209,9 @@ def main(argv: list[str] | None = None) -> int:
     if not args.split.exists():
         print(f"No such file: {args.split}", file=sys.stderr)
         return 1
-    payloads = load_payloads(args.split, args.rows)
+    # A timed run never needs more rows than it can send.
+    rows = args.rows if args.duration is None else max(1, round(args.rate * args.duration))
+    payloads = load_payloads(args.split, rows)
     print(f"Replaying {args.split} to {args.url} at {args.rate:g} requests/s")
     with httpx.Client(base_url=args.url, timeout=10.0) as client:
         summary = replay(
