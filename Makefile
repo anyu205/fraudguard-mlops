@@ -33,7 +33,7 @@ help:
 	@echo "  make loadtest-up | loadtest [users=500] | loadtest-down - Load test on :8001"
 	@echo "  make simulate [split=...] [url=...] [rate=20] [duration=60 | rows=1000] - Replay rows"
 	@echo "  make simulate-drift [rows=1000] - Replay the drift split against the API"
-	@echo "  make monitor | monitor-serve [interval=120] - Check drift once | on a schedule"
+	@echo "  make monitor | monitor-serve [interval=120] [config=...] - Check drift once | on a schedule"
 	@echo "  make k8s-create | k8s-load | k8s-metrics | k8s-db | k8s-deploy"
 	@echo "  make k8s-status | k8s-loadtest | k8s-delete - Kubernetes on kind"
 	@echo "  make dvc-setup - Store local MinIO keys for DVC"
@@ -113,11 +113,13 @@ monitor monitor-serve: export PREFECT_API_URL := $(PREFECT_API_URL)
 monitor monitor-serve: export PYTHONUTF8 := 1
 monitor monitor-serve: export PYTHONPATH := .
 
+MONITOR_ARGS = $(if $(config),--config $(config))
+
 monitor:
-	$(UV) python -m pipelines.monitor_pipeline
+	$(UV) python -m pipelines.monitor_pipeline $(MONITOR_ARGS)
 
 monitor-serve:
-	$(UV) python -m pipelines.monitor_pipeline --serve $(if $(interval),--interval $(interval))
+	$(UV) python -m pipelines.monitor_pipeline --serve $(MONITOR_ARGS) $(if $(interval),--interval $(interval))
 
 KIND_CLUSTER := fraudguard
 KUBECTL = kubectl --context kind-$(KIND_CLUSTER)

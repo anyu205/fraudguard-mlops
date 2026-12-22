@@ -8,33 +8,41 @@ This project demonstrates how to jointly version and automate **Code**, **Data**
 
 ## Architecture Overview
 
+Solid arrows carry **data** (rows, features, model files). Dashed arrows carry **control**
+(schedules, triggers, decisions).
+
 ```mermaid
 flowchart LR
     subgraph DataLayer["Data & Versioning"]
-        Raw["Raw Dataset (Kaggle)"] --> Prep["prepare_data.py (Time Split)"]
-        Prep --> MinIO["MinIO (S3 Storage)"]
-        DVC["DVC"] --- MinIO
+        Raw["creditcard.csv"] --> Prep["prepare_data.py (time split)"]
+        Prep --> Parq["v1 / v2 / drift v3"]
+        Parq --> DVC["DVC dataset"]
+        DVC <--> MinIO[("MinIO")]
     end
 
-    subgraph TrainLayer["Training & Evaluation (Prefect)"]
-        Val["Pandera Validation"] --> FE["Shared Feature Engineering"]
-        FE --> Train["LightGBM Training + ONNX Export"]
-        Train --> Gate["Model Evaluation Gate (PR-AUC & Latency)"]
-        Gate --> MLflow["MLflow Tracking & Model Registry"]
-        MLflow --- MinIO
+    subgraph TrainLayer["Training pipeline (Prefect)"]
+        DVC --> Val["Pandera validation"]
+        Val --> Train["Shared features + LightGBM + ONNX"]
+        Train --> Gate["Evaluation gate (PR-AUC, latency)"]
+        Train --> MLflow[("MLflow registry")]
+        Gate -. "promote / reject" .-> MLflow
     end
 
-    subgraph ServeLayer["Serving & Autoscaling (Kubernetes)"]
-        MLflow -->|Load Production Model| API["FastAPI + ONNX Runtime"]
-        Client["Transaction Stream"] --> API
-        API --> PG["PostgreSQL (Prediction Logs)"]
+    subgraph ServeLayer["Serving"]
+        Client["Transaction stream"] --> API["FastAPI + ONNX Runtime"]
+        MLflow -- "@production model" --> API
+        API -. "polls the alias" .-> MLflow
+        API --> PG[("PostgreSQL prediction_logs")]
         HPA["K8s HPA (CPU > 70%)"] -.-> API
     end
 
-    subgraph ObsLayer["Observability & Continuous Training"]
-        API --> Prom["Prometheus"] --> Graf["Grafana Dashboard"]
-        PG --> Evid["Evidently AI (Drift Detection)"]
-        Evid -->|Drift > 30% Features| Val
+    subgraph ObsLayer["Observability & continuous training"]
+        API --> Prom["Prometheus"] --> Graf["Grafana"]
+        Sched["Prefect schedule"] -.-> Mon["Monitor flow (Evidently)"]
+        PG -- "latest 1,000 rows" --> Mon
+        Parq -- "reference v1" --> Mon
+        Mon -- "drift: v1 + v2 + new batch" --> DVC
+        Mon -. "drift > 30% of key features: retrain" .-> Val
     end
 ```
 
@@ -66,7 +74,7 @@ flowchart LR
 │   ├── k8s/                    # kind config and manifests (Deployment, Service, HPA)
 │   └── monitoring/             # Prometheus config and Grafana dashboard JSON
 ├── loadtest/                   # Locust script and synthetic payloads
-├── pipelines/                  # Prefect flows (train_pipeline.py; drift monitoring in Week 8)
+├── pipelines/                  # Prefect flows: train_pipeline.py and monitor_pipeline.py
 ├── scripts/
 │   ├── prepare_data.py         # Chronological data splitting and controlled drift injection
 │   ├── build_dataset.py        # Writes the DVC-tracked dataset from chosen splits
@@ -80,7 +88,8 @@ flowchart LR
 │   ├── data_versioning/        # Dataset builder and data version check
 │   ├── features/               # Shared feature engineering logic (train & serve)
 │   ├── models/                 # LightGBM training, evaluation gate, and ONNX export
-│   └── serving/                # FastAPI app, Pydantic schemas, PostgreSQL logging
+│   ├── monitoring/             # Drift check (Evidently)
+│   └── serving/                # FastAPI app, model refresh, schemas, PostgreSQL logging
 ├── tests/                      # Unit and integration tests (pytest)
 ├── Dockerfile.serve            # Multi-stage serving image (uv + python:3.11-slim, non-root)
 ├── docker-compose.yml          # Local stack (PostgreSQL, MinIO, MLflow, Prefect, FastAPI, Prometheus, Grafana)
@@ -128,7 +137,7 @@ data versions); MLflow tracking needs the stack from section 5 to be running.
 uv run python scripts/build_dataset.py --parts data/processed/transactions_v1.parquet data/processed/transactions_v2.parquet
 uv run python -m src.models.train  # Train the tuned LightGBM config & check the PR-AUC floor
 make lint                          # uv run ruff check .
-make test                          # uv run pytest -n 4 --dist loadfile (116 tests)
+make test                          # uv run pytest -n 4 --dist loadfile (137 tests)
 ```
 
 ### 4. Run Inference API & PostgreSQL with Docker Compose
@@ -148,12 +157,12 @@ The stack also runs MinIO (S3 artifact store) and an MLflow Tracking Server:
 make up                     # docker compose up --build -d
 make experiments            # 5 LightGBM configs logged to MLflow (params, metrics, PR curve, feature importance)
 make promote best=1         # best PR-AUC on the newest data version (or v=3 / rollback=1)
-docker compose restart api  # the API loads models:/fraudguard-lgbm@production once at startup
+# the Compose API picks up the new @production version within about 30 s
 curl http://localhost:8000/health   # model_version = fraudguard-lgbm:v<N>@production
 ```
 
 Promoting archives the previous holder (`@previous-production`, tag `lifecycle=archived`),
-so `make promote rollback=1` followed by an API restart restores it.
+so `make promote rollback=1` restores it.
 
 ### 6. Data Versioning & Evaluation Gate (Week 4)
 
@@ -164,6 +173,20 @@ MinIO bucket `dvc-data`.
 | :--- | :--- | ---: | ---: |
 | `data-v1.0` | `transactions_v1` | 113,922 | 241 |
 | `data-v2.0` | `transactions_v1` + `transactions_v2` | 227,845 | 417 |
+| `data-v3.0` | v1 + v2 + `transactions_drift_v3` shifted by one day | 284,807 | 492 |
+
+The drift split starts before v2 ends, because drift injection moved `Time` within its day.
+The builder refuses such an overlap unless the split is named explicitly; it is then moved by
+the smallest whole number of days, which keeps every feature the same:
+
+```bash
+uv run python scripts/build_dataset.py --parts data/processed/transactions_v1.parquet \
+  data/processed/transactions_v2.parquet data/processed/transactions_drift_v3.parquet \
+  --shift-by-days data/processed/transactions_drift_v3.parquet
+```
+
+The branch keeps the **v2.0** pointer as default: with v3.0 and `train_ratio: 0.7` the whole
+drifted batch would be holdout and the v2.0 results below would not reproduce.
 
 ```bash
 make up          # MinIO must be running
@@ -190,7 +213,6 @@ Train, then let the gate decide:
 make train              # logs data_md5, data_rows, train_time_max and moves @staging
 make gate               # candidate = @staging; or: make gate v=12
 make gate v=12 dry=1    # evaluate only, change nothing
-docker compose restart api
 ```
 
 The gate scores candidate and production on the **same** holdout (the last 30% of the
@@ -279,6 +301,10 @@ MLflow: it reads the alias, run tags and `onnx/model.onnx` artifact over the MLf
   degraded.
 * **Local mode** (`MODEL_SOURCE=local`) reads `MODEL_PATH`, now
   `artifacts/baseline_lgbm.onnx`; update an older `.env` that still names the `.joblib`.
+* **Model refresh.** With `MODEL_REFRESH_SECONDS` > 0 (30 in Compose, 0 by default) a
+  background thread watches the alias, loads and tries out a new version off the request path
+  and swaps model, threshold and version as one object. On any failure the old model stays.
+  `fraudguard_model_reloads_total{outcome}` counts both. Each worker refreshes on its own.
 * Probes: `/live` (process answers) and `/ready` (model loaded); neither queries the database.
 
 **Parity.** ONNX trees compare in float32 and LightGBM in float64, so a value next to a split
@@ -353,13 +379,11 @@ make k8s-delete
   `--allowed-hosts`) and Postgres on 5433.
 * The database URL is a Secret that `make k8s-deploy` creates from `K8S_DATABASE_URL`; nothing
   secret is committed. It defaults to the throwaway database so load tests cannot pollute
-  `prediction_logs`. For the real one, publish it with
-  `docker compose -f docker-compose.yml -f infra/k8s/compose.host-postgres.yml up -d postgres`
-  and pass `K8S_DATABASE_URL=postgresql+psycopg://<user>:<password>@host.docker.internal:5432/fraudguard`.
+  `prediction_logs`. For the real one (Compose publishes it on `127.0.0.1:5432`), pass `K8S_DATABASE_URL=postgresql+psycopg://<user>:<password>@host.docker.internal:5432/fraudguard`.
 * Each pod: 1 worker, requests 500m CPU / 256 Mi, limits 1 CPU / 512 Mi, non-root, read-only
   root filesystem. The HPA keeps 2-4 pods at 70 % of the CPU request.
-* The model is loaded once at startup; a pod that is not ready after 150 s is restarted.
-  Restart the deployment after promoting a version.
+* The pods load the model once at startup (refresh is not turned on here); a pod that is not
+  ready after 150 s is restarted. Restart the deployment after promoting a version.
 * A database outage does not restart running pods (liveness uses `/live`), but a pod that
   *starts* during one exits and is retried by Kubernetes.
 
@@ -397,8 +421,8 @@ make simulate split=data/processed/transactions_drift_v3.parquet url=http://127.
 
 Without `make`: `uv run python scripts/simulate_traffic.py --help`. Rows are sent in file
 order without `Class`; `--invalid-every N` adds requests the API rejects, to show 4xx.
-**Every accepted row is written to the target's `prediction_logs`**, which drift monitoring will
-read. To try things without touching it, run `make loadtest-up` and use port 8001 (Prometheus
+**Every accepted row is written to the target's `prediction_logs`**, which drift monitoring
+reads. To try things without touching it, run `make loadtest-up` and use port 8001 (Prometheus
 scrapes only the API on port 8000).
 
 Measured on the laptop of section 9, against the load-test API (2 workers, 2 CPUs, read-only
@@ -409,6 +433,129 @@ root filesystem, Prometheus temporarily pointed at it), 90 s at 40 req/s from
 * Prometheus, the simulator and the database agree: 3,600 predictions, 3 flagged as fraud.
 * Every dashboard panel returned data; `/predict` in the API: p50 about 3.5 ms, p95 about
   5 ms, p99 about 6 ms. This is a light load, not the 500-user test of section 9.
+
+### 12. Drift Monitoring & Continuous Training (Week 8)
+
+```bash
+make monitor                  # one check now
+make monitor-serve            # a check every 120 s (interval=, config=); Ctrl+C to stop
+make simulate-drift           # replay the first 1,000 rows of the drift split
+```
+
+The monitor runs on the host (it needs the data, DVC and git files of the clone) and reads
+Postgres on `127.0.0.1:5432` with a read-only query. Settings are the `drift` section of
+`configs/config.yaml`.
+
+```text
+latest 1,000 predictions (fewer: "not enough data")
+  -> Evidently: key features against reference v1 -> HTML report in artifacts/drift_reports/
+  -> drift share <= 30%: done
+  -> else build v3.0 (v1 + v2 + shifted drift batch)
+       already used for a retraining (MLflow run with this data MD5 and train_ratio): done
+       else dvc add + dvc push -> train_pipeline with train_ratio 0.9 -> gate
+```
+
+* **Key features (14)**, fixed before any run: the 10 with the highest gain in the production
+  model plus `Amount` and the columns derived from `Amount` and `Time`.
+* **Thresholds.** The score is the normed Wasserstein distance. A window of 1,000 consecutive
+  rows covers minutes and v1 covers 20 hours, so with Evidently's fixed 0.1 *every* normal
+  window is "drifted". Each feature's threshold is instead the 95th percentile of the
+  distances of v1's own 1,000-row windows (at least 0.1). Only v1 is used for this.
+* **Labels** of the new batch come from the parquet file. In reality they arrive days or weeks
+  late, and the retraining would have to wait for them.
+* The retraining rewrites `data/processed/transactions.parquet` and its `.dvc` pointer and
+  does not commit. Return to v2.0 with `git checkout HEAD -- data/processed/transactions.parquet.dvc && uv run dvc checkout`.
+* With `train_ratio: 0.9` about half of the new batch is trained on and the rest is the
+  holdout, for the candidate and production alike. It has only 34 frauds, so **PR-AUC on it
+  is noisy**.
+
+#### How well the check detects (measured, consecutive 1,000-row windows)
+
+| Threshold | v1 (reference itself) | v2 (normal traffic) | drift v3 |
+| :--- | ---: | ---: | ---: |
+| fixed 0.1 | 113 / 113 | 113 / 113 | 56 / 56 |
+| **95th percentile (used)** | 8 / 113 | **14 / 113** | **17 / 56** |
+| 99th percentile | 0 / 113 | 1 / 113 | 0 / 56 |
+
+Numbers are windows above the 30% limit. **This is a weak detector.** It raises a false alarm
+on 12% of normal windows and catches only 30% of drifted ones. The demo works because the
+first 1,000 drift rows score 36% (`V4`, `V3`, `Amount`, `amount_log`, `hour_cos`); two of
+those five (`V4`, `V3`) were not touched by the drift injection. The first 1,000 rows of v2
+score 0%. Time-of-day changes are almost invisible in such a short window (`is_night` cannot
+exceed its threshold at all). A longer window, or a reference matched on time of day, would be
+the next thing to try.
+
+### 13. Closed-Loop Demo
+
+This is also the script for a 2-3 minute screen recording.
+
+1. `make up`, then open Grafana (<http://127.0.0.1:3000>), Prefect
+   (<http://127.0.0.1:4200>) and MLflow (<http://127.0.0.1:5000>).
+2. `curl http://127.0.0.1:8000/health` shows the version served.
+3. In a second terminal: `make monitor-serve`.
+4. Normal traffic: `make simulate`. The next monitor run reports no drift (0% on these rows).
+5. Drift: `make simulate-drift` (50 s). The next scheduled run reports 36%, builds v3.0 and
+   starts `fraudguard-train` as a subflow.
+6. Prefect shows the flow and the `drift-report` artifact; MLflow shows the new version with
+   its `gate_*` tags.
+7. The gate decides. Promoted: `/health` shows the new version within about 30 s, without a
+   restart. Rejected: `@production` stays.
+8. The run after that reports drift and does nothing: this data has been used.
+
+**What happened in the measured run** (2026-12-22, this stack, 20 req/s):
+
+| Time | Event |
+| :--- | :--- |
+| 18:28:31 | scheduled run: not enough data (400 predictions) |
+| 18:28:36 - 18:29:27 | 1,000 drift rows replayed, all 200 |
+| 18:30:26 | scheduled run starts |
+| 18:30:35 | drift share 36% |
+| 18:30:46 | v3.0 pushed, training starts |
+| 18:31:11 | gate **rejects** v15: PR-AUC 0.7568 vs production (v12) 0.7701; latency passes |
+| 18:32:41 | next run: drift, data already used, no retraining |
+
+The whole run took 46 s. `@production` stayed v12 and `@staging` moved from v14 to v15. A
+rejection is a valid outcome: the train ratio was fixed beforehand and nothing was tuned
+against this holdout. A promotion followed by the API switching versions was therefore
+**not** observed on this stack; the switch was checked with a throwaway registry and in tests.
+
+The guard remembers per MLflow experiment, so running the demo again on the same registry
+ends at step 5 with "already used". To retrain once more without deleting anything, copy
+`configs/config.yaml`, change `mlflow.experiment_name`, and use
+`make monitor-serve config=<copy>`.
+
+### 14. Reproduce from a Clean Clone
+
+Needs Docker Desktop, `uv`, GNU Make and Kaggle's `creditcard.csv` in `data/raw/`.
+
+```bash
+# 1. environment and data
+uv sync --frozen
+uv run python scripts/prepare_data.py
+uv run python scripts/build_dataset.py --parts data/processed/transactions_v1.parquet data/processed/transactions_v2.parquet
+# 2. stack, DVC remote and first production model
+make up && make dvc-setup && make data-push && make pipeline
+# 3. closed loop (two terminals)
+make monitor-serve
+make simulate-drift
+```
+
+The API starts without a model and loads it within 30 s of the first promotion. These steps
+were not run from an empty machine; the same sequence was rehearsed on a second clone with a
+throwaway registry and database (the v2.0 build reproduced the committed MD5).
+
+### Known Limits
+
+* The drift check is weak (table above), and its report is per window: no trend over runs.
+* The retraining learns from the configured batch file, not from the logged rows.
+* A retraining that fails before MLflow logs a run is retried at every interval; one that
+  fails after it (export, gate) is not retried until the data changes.
+* Nothing stops `make monitor` from overlapping a scheduled run.
+* The scheduler is a host process, not a Compose service; stopping it by force leaves its
+  Prefect schedule active with late runs.
+* Evidently 0.7.23 does not import under pandas 3; `src/monitoring/drift.py` supplies the one
+  missing name, used only by a legacy check that is not called.
+* The p95 < 30 ms target under 500 users is still not met (section 9).
 
 ---
 
@@ -422,6 +569,8 @@ root filesystem, Prometheus temporarily pointed at it), 90 s at 40 req/s from
 | Serving Docker Image Size | **1.08 GB** (Week 2) / **1.21 GB** (Week 3, with `mlflow-skinny`) | **398 MB** (99 MB compressed content) | < 400 MB | Met (2 MB to spare) |
 | Inference p95 Latency (500 VUs) | **11,000 ms** (51 req/s) | **34-380 ms** (313-331 req/s), see section 9 | < 30 ms | Not met |
 | API RAM under load (2 workers) | **550 MiB** | **228-232 MiB** | - | - |
+| Drift detected: normal / drifted windows (>30% rule) | **100% / 100%** (fixed threshold 0.1) | **12% / 30%** (calibrated) | - | Weak, see section 12 |
+| Drift run: check, retrain, gate | - | **46 s** | no manual step | Met (gate rejected) |
 | K8s HPA Autoscaling | 2 Pods | **2 → 4 Pods** under 500 users | Auto-scale to 4 Pods at CPU > 70% | Met |
 
 ---
@@ -436,4 +585,4 @@ root filesystem, Prometheus temporarily pointed at it), 90 s at 40 req/s from
 - [x] **Week 5 — Orchestration & CI/CD:** End-to-end Prefect training flow and server, GitHub Actions workflow (`Ruff`, `pytest`, Docker build & push to GHCR; ONNX export arrives in Week 6) (`71` tests total).
 - [x] **Week 6 — ONNX Runtime & Kubernetes:** LightGBM → ONNX conversion, Locust load testing (500 virtual users), local Kubernetes deployment with HPA. 398 MB image, HPA verified on kind (2 → 4 pods); the p95 < 30 ms target is not met (`101` tests total).
 - [x] **Week 7 — Observability:** Prometheus metrics (`p50`/`p95`/`p99`, HTTP errors, fraud prediction rate), alert rules, provisioned Grafana dashboard and a traffic simulator (`116` tests total).
-- [ ] **Week 8 — Drift Detection & Continuous Training:** Evidently AI monitoring flow on PostgreSQL logs with automatic retraining when > 30% key features drift.
+- [x] **Week 8 — Drift Detection & Continuous Training:** Evidently monitoring flow on the PostgreSQL logs, automatic retraining and gate when > 30% of key features drift, and model refresh in the API (`137` tests total).
