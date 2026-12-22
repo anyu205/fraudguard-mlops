@@ -23,6 +23,8 @@ EXPERIMENTS: list[dict[str, Any]] = [
             "learning_rate": 0.03,
             "max_depth": 6,
             "num_leaves": 15,
+            "reg_alpha": 1.0,
+            "reg_lambda": 5.0,
         },
     },
     {
@@ -33,6 +35,8 @@ EXPERIMENTS: list[dict[str, Any]] = [
             "learning_rate": 0.03,
             "max_depth": 8,
             "num_leaves": 31,
+            "reg_alpha": 1.0,
+            "reg_lambda": 5.0,
         },
     },
     {
@@ -43,6 +47,8 @@ EXPERIMENTS: list[dict[str, Any]] = [
             "learning_rate": 0.05,
             "max_depth": 6,
             "num_leaves": 15,
+            "reg_alpha": 1.0,
+            "reg_lambda": 5.0,
         },
     },
     {
@@ -53,6 +59,8 @@ EXPERIMENTS: list[dict[str, Any]] = [
             "learning_rate": 0.03,
             "max_depth": 6,
             "num_leaves": 15,
+            "reg_alpha": 1.0,
+            "reg_lambda": 5.0,
         },
     },
     {

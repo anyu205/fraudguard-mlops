@@ -121,7 +121,7 @@ data versions); MLflow tracking needs the stack from section 5 to be running.
 
 ```bash
 uv run python scripts/build_dataset.py --parts data/processed/transactions_v1.parquet data/processed/transactions_v2.parquet
-uv run python -m src.models.train  # Train LightGBM baseline & validate PR-AUC gate
+uv run python -m src.models.train  # Train the tuned LightGBM config & check the PR-AUC floor
 make lint                          # uv run ruff check .
 make test                          # uv run pytest (64 tests)
 ```
@@ -206,12 +206,15 @@ its own holdout. The v2.0 holdout is harder.
 | Model | Trained on | v1.0 holdout | v2.0 holdout | Gate on v2.0 |
 | :--- | :--- | ---: | ---: | :--- |
 | Baseline (production before Week 4 data) | v1.0 | 0.8163 | 0.7157 | - |
-| Baseline config | v2.0 | - | 0.7399 | promoted over 0.7157 |
+| exp-01 baseline | v2.0 | - | 0.7399 | promoted over 0.7157 |
 | exp-02 deeper trees | v2.0 | - | 0.7493 | not run |
 | exp-03 higher LR | v2.0 | - | 0.7188 | rejected against 0.7399 |
 | exp-04 stronger weight | v2.0 | - | 0.7270 | not run |
 | exp-05 conservative reg | v2.0 | - | 0.7708 | promoted over 0.7399 |
 
+* `configs/config.yaml` holds the exp-05 parameters, so a default `make train` reproduces
+  0.7708 on v2.0. If production already is exp-05, `make gate` rejects the retrain: a tie is
+  not strictly better.
 * exp-05 was picked using the same holdout the gate scores on, so 0.7708 is slightly optimistic.
 * Latency of `build_features` + `predict_proba` for one row was p95 5-10 ms in these runs.
   It varies with machine load and excludes Pandera validation and the HTTP layer.
