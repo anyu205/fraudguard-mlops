@@ -37,20 +37,21 @@ class PredictionLog(Base):
     latency_ms: Mapped[float] = mapped_column(Float, nullable=False)
 
 
-def build_engine(database_url: str) -> Engine:
+def build_engine(database_url: str, pool_size: int = 10) -> Engine:
     """Create SQAlchemy with SQLite thread-safety and pool health checks."""
-    connect_args = (
-        {"check_same_thread": False} if database_url.startswith("sqlite") else {}
-    )
+    if database_url.startswith("sqlite"):
+        options: dict[str, Any] = {"connect_args": {"check_same_thread": False}}
+    else:
+        options = {"pool_size": pool_size, "max_overflow": 0}
     return create_engine(
         database_url,
-        connect_args=connect_args,
+        **options,
         pool_pre_ping=True,  # Auto detect and reconnect if Postgres container restart
     )
 
 
 settings = Settings()
-engine = build_engine(settings.database_url)
+engine = build_engine(settings.database_url, settings.db_pool_size)
 SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
 
 

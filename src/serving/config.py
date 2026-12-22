@@ -12,6 +12,10 @@ class Settings(BaseSettings):
     )
 
     database_url: str = "sqlite:///./artifacts/fraudguard.db"
+    # Connections kept open per worker process (ignored for SQLite). No overflow: under
+    # load, overflow connections are reopened again and again, which costs more than
+    # waiting for a free one. Keep processes x db_pool_size below Postgres max_connections.
+    db_pool_size: int = 10
     model_path: Path = Path("artifacts/baseline_lgbm.onnx")
     model_version: str = "v1.0.0"
 
