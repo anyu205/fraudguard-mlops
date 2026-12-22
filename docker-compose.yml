@@ -13,7 +13,7 @@ services:
       timeout: 5s
       retries: 5
 
-  # One-shot job: create the "mlflow" database if missing, then exit 0.
+  # One-shot job: create the "mlflow" and "prefect" databases if missing, then exit 0.
   postgres-init:
     image: postgres:16-alpine
     depends_on:
@@ -25,7 +25,7 @@ services:
       PGPASSWORD: ${POSTGRES_PASSWORD:-fraudguard}
     volumes:
       - ./infra/postgres:/scripts:ro
-    entrypoint: ["sh", "/scripts/ensure-mlflow-db.sh"]
+    entrypoint: ["sh", "/scripts/ensure-databases.sh"]
     restart: "no"
 
   # S3-compatible object storage (community build; minio/minio is no longer published).
@@ -92,6 +92,25 @@ services:
       timeout: 5s
       retries: 10
       start_period: 20s
+
+  # Prefect server: UI and API for the pipeline runs (no authentication, so localhost only).
+  prefect:
+    image: prefecthq/prefect:3.9.8-python3.11
+    depends_on:
+      postgres-init:
+        condition: service_completed_successfully
+    environment:
+      PREFECT_SERVER_DATABASE_CONNECTION_URL: postgresql+asyncpg://${POSTGRES_USER:-fraudguard}:${POSTGRES_PASSWORD:-fraudguard}@postgres:5432/prefect
+      PREFECT_UI_API_URL: http://localhost:4200/api
+    command: ["prefect", "server", "start", "--host", "0.0.0.0"]
+    ports:
+      - "127.0.0.1:4200:4200"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:4200/api/health', timeout=3)"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 30s
 
   api:
     build:
