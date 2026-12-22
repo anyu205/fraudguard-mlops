@@ -1,7 +1,9 @@
 import numpy as np
 import pandas as pd
 
+from src.features.core import RAW_COLUMNS, build_feature_matrix
 from src.features.engineer import FEATURE_COLUMNS, build_features
+from tests.conftest import make_inference_df
 
 
 def test_build_features_does_not_mutate_input(valid_training_df: pd.DataFrame) -> None:
@@ -57,3 +59,14 @@ def test_batch_vs_single_row_invariance(valid_training_df: pd.DataFrame) -> None
     for idx in range(len(valid_training_df)):
         single_out = build_features(valid_training_df.iloc[[idx]])
         pd.testing.assert_frame_equal(batch_out.iloc[[idx]], single_out)
+
+
+def test_numpy_and_pandas_features_are_identical() -> None:
+    """Serving (NumPy) and training (pandas) must produce the same model input."""
+    df = make_inference_df(n_rows=200)
+    df.loc[:5, "Time"] = [0.0, 17_999.0, 18_000.0, 86_399.0, 86_400.0, 172_800.0]
+    df.loc[:2, "Amount"] = [0.0, 0.01, 25_691.16]
+
+    matrix = build_feature_matrix(df[list(RAW_COLUMNS)].to_numpy())
+
+    np.testing.assert_array_equal(matrix, build_features(df).to_numpy(dtype=np.float64))
