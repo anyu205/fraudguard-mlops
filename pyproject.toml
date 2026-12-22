@@ -42,7 +42,11 @@ dev = [
     "httpx>=0.29.0",
     "mlflow==3.18.1",
     "pytest>=9.2.0",
+    "pytest-xdist>=3.9.0",
     "ruff>=0.17.6",
+]
+orchestration = [
+    "prefect>=3.9.8",
 ]
 train = [
     "matplotlib>=3.10.0",
@@ -53,4 +57,4 @@ pythonpath = ["."]
 testpaths = ["tests"]
 
 [tool.uv]
-default-groups = ["dev", "train", "data"]
+default-groups = ["dev", "train", "data", "orchestration"]
