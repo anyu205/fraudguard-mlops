@@ -1,7 +1,4 @@
-"""Prefect flow: data version -> validation -> train/register -> evaluation gate.
-
-Week 6 adds ONNX export as a step between training and the gate.
-"""
+"""Prefect flow: data version -> validation -> train/register -> ONNX export -> gate."""
 
 import argparse
 import sys
@@ -22,6 +19,7 @@ from src.models.train import (
     CONFIG_PATH,
     QualityFloorError,
     TrainingResult,
+    export_registered_version,
     load_config,
     resolve_tracking_uri,
     train_and_log,
@@ -76,6 +74,12 @@ def train_and_register(config_path: Path) -> tuple[TrainingResult, str | None]:
 
 
 @task(cache_policy=NO_CACHE)
+def export_onnx(config_path: Path, version: str) -> str:
+    """Attach the parity-checked ONNX file to the run of ``version``."""
+    return export_registered_version(config_path, version)
+
+
+@task(cache_policy=NO_CACHE)
 def evaluation_gate(
     config_path: Path, tracking_uri: str, version: str, dry_run: bool
 ) -> GateOutcome:
@@ -110,6 +114,7 @@ def train_pipeline(
 
     training, floor_failure = train_and_register(config_path)
     if floor_failure is None:
+        logger.info("ONNX %s", export_onnx(config_path, training.model_version))
         outcome = evaluation_gate(
             config_path, tracking_uri, training.model_version, dry_run
         )
