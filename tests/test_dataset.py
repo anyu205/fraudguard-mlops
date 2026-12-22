@@ -1,4 +1,5 @@
 import hashlib
+import subprocess
 from pathlib import Path
 
 import pandas as pd
@@ -7,6 +8,7 @@ import pytest
 from scripts.prepare_data import save_and_report
 from src.data_versioning.dataset import (
     DataVersionMismatchError,
+    fetch_data_version,
     merge_splits,
     resolve_data_md5,
 )
@@ -86,3 +88,29 @@ def test_save_and_report_writes_into_output_dir(
 
     assert (tmp_path / "out" / "a.parquet").exists()
     assert not (tmp_path / "a").exists()
+
+
+def test_fetch_data_version_pulls_only_when_stale(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A missing file is pulled with DVC; a matching one is left alone."""
+    data_path = tmp_path / "data.parquet"
+    md5 = hashlib.md5(b"right").hexdigest()
+    write_pointer(data_path, md5)
+    pulls: list[list[str]] = []
+
+    def fake_pull(command: list[str], check: bool) -> None:
+        pulls.append(command)
+        data_path.write_bytes(b"right")
+
+    monkeypatch.setattr(subprocess, "run", fake_pull)
+
+    assert fetch_data_version(data_path) == md5
+    assert fetch_data_version(data_path) == md5
+    assert len(pulls) == 1
+    assert pulls[0][-2:] == ["pull", f"{data_path}.dvc"]
+
+
+def test_fetch_data_version_without_pointer_does_not_pull(tmp_path: Path) -> None:
+    with pytest.raises(FileNotFoundError):
+        fetch_data_version(tmp_path / "data.parquet")
