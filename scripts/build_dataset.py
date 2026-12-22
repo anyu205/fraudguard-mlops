@@ -25,12 +25,20 @@ def main(argv: list[str] | None = None) -> int:
         help="Parquet splits to concatenate, oldest first.",
     )
     parser.add_argument(
+        "--shift-by-days",
+        type=Path,
+        nargs="+",
+        default=[],
+        help="Splits from --parts to move later by whole days so they follow the "
+        "previous split (needed for the drift split; features do not change).",
+    )
+    parser.add_argument(
         "--output", type=Path, default=DEFAULT_OUTPUT, help="Destination parquet file."
     )
     args = parser.parse_args(argv)
 
     try:
-        df = merge_splits(args.parts)
+        df = merge_splits(args.parts, shift_by_days=args.shift_by_days)
     except (FileNotFoundError, ValueError) as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 1
