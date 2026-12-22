@@ -326,11 +326,15 @@ requests/s offered), 60 s measured after spawning. Both images served v12.
 * Use `127.0.0.1`, not `localhost`, on Windows: `localhost` tries IPv6 first and added about
   2 s to each new connection.
 
-### 10. Kubernetes on kind (cluster run pending)
+### 10. Kubernetes on kind
 
-The manifests in `infra/k8s/` have only been checked offline (YAML structure tests and
-`kubectl kustomize`); **no cluster has run them yet**. Needs
-[`kind`](https://kind.sigs.k8s.io/) and `kubectl`.
+Needs [`kind`](https://kind.sigs.k8s.io/) and `kubectl`. Measured on a one-node kind v0.33.0
+cluster (500 users, 2 minutes, 1 worker per pod, throwaway database):
+
+* The HPA scaled from 2 to 4 pods about 40 s after the load test was launched (CPU at 125 %
+  of the request), and all four became ready.
+* 30,381 requests, 0 failures, 250-263 req/s; p50 340 ms, p95 960 ms, p99 1,200 ms. Four pods
+  still ran at about 99 % of their CPU request, so **p95 < 30 ms is not met here either**.
 
 ```bash
 make up              # MLflow and MinIO stay in Compose
@@ -370,7 +374,7 @@ make k8s-delete
 | Serving Docker Image Size | **1.08 GB** (Week 2) / **1.21 GB** (Week 3, with `mlflow-skinny`) | **398 MB** (99 MB compressed content) | < 400 MB | Met (2 MB to spare) |
 | Inference p95 Latency (500 VUs) | **11,000 ms** (51 req/s) | **34-380 ms** (313-331 req/s), see section 9 | < 30 ms | Not met |
 | API RAM under load (2 workers) | **550 MiB** | **228-232 MiB** | - | - |
-| K8s HPA Autoscaling | 2 Pods | _Not run yet_ | Auto-scale to 4 Pods at CPU > 70% | Pending cluster verification |
+| K8s HPA Autoscaling | 2 Pods | **2 → 4 Pods** under 500 users | Auto-scale to 4 Pods at CPU > 70% | Met |
 
 ---
 
@@ -382,6 +386,6 @@ make k8s-delete
 - [x] **Week 3 — Experiment Tracking & Registry:** MinIO + MLflow Tracking Server, Model Registry (`@staging` → `@production` aliases), 5-run tuning sweep, promotion/rollback CLI, dynamic model loading in FastAPI (`39` tests total).
 - [x] **Week 4 — Data Versioning & Evaluation Gate:** DVC remote on MinIO (`v1.0` / `v2.0`), automated Model Evaluation Gate comparing PR-AUC and latency (`64` tests total).
 - [x] **Week 5 — Orchestration & CI/CD:** End-to-end Prefect training flow and server, GitHub Actions workflow (`Ruff`, `pytest`, Docker build & push to GHCR; ONNX export arrives in Week 6) (`71` tests total).
-- [ ] **Week 6 — ONNX Runtime & Kubernetes:** LightGBM → ONNX conversion, Locust load testing (500 virtual users), local Kubernetes deployment with HPA. *Done: ONNX export, serving and gate, 398 MB image, load test (p95 target not met), manifests. Pending: verification on a cluster.*
+- [x] **Week 6 — ONNX Runtime & Kubernetes:** LightGBM → ONNX conversion, Locust load testing (500 virtual users), local Kubernetes deployment with HPA. 398 MB image, HPA verified on kind (2 → 4 pods); the p95 < 30 ms target is not met (`101` tests total).
 - [ ] **Week 7 — Observability:** Prometheus metrics instrumentation (`p50`/`p95`/`p99`, HTTP errors, fraud prediction rate) and real-time Grafana dashboard.
 - [ ] **Week 8 — Drift Detection & Continuous Training:** Evidently AI monitoring flow on PostgreSQL logs with automatic retraining when > 30% key features drift.
