@@ -1,35 +1,25 @@
 """Locust load test for POST /predict.
 
-Payloads are generated from a fixed seed, so no data file is needed. The shape follows the
-dataset: roughly standard-normal V features, a right-skewed Amount and two days of Time.
+Payloads are generated from a fixed seed, so no data file is needed.
 
-Run headless (500 users): ``make loadtest``.
+Run headless (500 users): ``make loadtest``, after ``make loadtest-up``.
 """
 
 import os
 import random
+import sys
+from pathlib import Path
 
 from locust import FastHttpUser, between, task
 
-PAYLOAD_COUNT = 1000
+# Locust puts loadtest/ on sys.path, not the repo root.
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from loadtest.payloads import make_payloads
+
 # Think time between two requests of one user, in seconds.
 WAIT_MIN = float(os.getenv("LOCUST_WAIT_MIN", "1.0"))
 WAIT_MAX = float(os.getenv("LOCUST_WAIT_MAX", "2.0"))
-
-
-def make_payloads(count: int = PAYLOAD_COUNT, seed: int = 42) -> list[dict[str, float]]:
-    """Return ``count`` valid /predict request bodies."""
-    rng = random.Random(seed)
-    return [
-        {
-            "Time": rng.uniform(0.0, 172_800.0),
-            **{f"V{i}": rng.gauss(0.0, 1.5) for i in range(1, 29)},
-            "Amount": round(rng.lognormvariate(3.0, 1.5), 2),
-        }
-        for _ in range(count)
-    ]
-
-
 PAYLOADS = make_payloads()
 
 
